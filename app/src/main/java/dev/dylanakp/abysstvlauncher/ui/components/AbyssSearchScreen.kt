@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -97,6 +98,7 @@ fun AbyssSearchScreen(
     modifier: Modifier = Modifier
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
     val searchInputFocusRequester = LocalFocusSlots.current.requester(FocusSlotHolder.SEARCH_INPUT)
@@ -106,6 +108,12 @@ fun AbyssSearchScreen(
     var isInputFocused by remember { mutableStateOf(false) }
 
     val trimmedQuery = query.trim()
+
+    // Android TV only raises the IME when the decor view itself holds focus.
+    val showKeyboard: () -> Unit = {
+        if (!view.hasFocus()) view.requestFocus()
+        keyboardController?.show()
+    }
 
     val moveFocusToResults: () -> Unit = {
         keyboardController?.hide()
@@ -119,10 +127,16 @@ fun AbyssSearchScreen(
         }
     }
 
-    // One-shot focus on entry; no frame-retry loop.
     LaunchedEffect(Unit) {
-        withFrameNanos { }
-        if (searchInputFocusRequester.safeRequestFocus()) keyboardController?.show()
+        if (!view.hasFocus()) view.requestFocus()
+        repeat(6) { attempt ->
+            withFrameNanos { }
+            if (searchInputFocusRequester.safeRequestFocus()) {
+                showKeyboard()
+                return@LaunchedEffect
+            }
+            delay(32L * (attempt + 1))
+        }
     }
 
     LaunchedEffect(trimmedQuery, searchResults) {
@@ -250,7 +264,7 @@ fun AbyssSearchScreen(
                             .onFocusChanged {
                                 isInputFocused = it.isFocused
                                 if (it.isFocused) {
-                                    keyboardController?.show()
+                                    showKeyboard()
                                 }
                             }
                             .dpadNavigation(
@@ -296,7 +310,7 @@ fun AbyssSearchScreen(
                         .tvClickable(onFocused = { clearFocused = it }) {
                             onQueryChange("")
                             if (searchInputFocusRequester.safeRequestFocus()) {
-                                keyboardController?.show()
+                                showKeyboard()
                             }
                         }
                         .dpadNavigation(
