@@ -99,9 +99,7 @@ object AppRepository {
             )
         }
 
-        // If fewer than 3 pinned apps exist on a clean emulator, auto-pin the first few discovered apps
-        val hasAnyRealPin = result.count { it.isPinned && !it.isHidden } > 1
-        val finalResult = if (!hasAnyRealPin) {
+        val finalResult = if (pinnedPackages.isNotEmpty() && result.none { it.isPinned }) {
             result.mapIndexed { index, app ->
                 if (index < 6 && !app.isHidden) {
                     app.copy(isPinned = true, pinOrder = index)
