@@ -1082,14 +1082,15 @@ class LauncherViewModel(
     }
 
     fun movePinnedApp(context: Context, app: TvAppInfo, delta: Int) {
-        val currentPinned = _uiState.value.allApps.filter { it.isPinned }.map { it.packageName }.toMutableList()
+        val preferences = prefs ?: return
+        val currentPinned = preferences.pinnedPackages.toMutableList()
         val idx = currentPinned.indexOf(app.packageName)
         if (idx != -1) {
             val newIdx = (idx + delta).coerceIn(0, currentPinned.size - 1)
             if (newIdx != idx) {
                 currentPinned.removeAt(idx)
                 currentPinned.add(newIdx, app.packageName)
-                prefs?.pinnedPackages = currentPinned
+                preferences.pinnedPackages = currentPinned
                 refreshAppsList()
             }
         }
@@ -1371,24 +1372,9 @@ class LauncherViewModel(
     }
 
     fun refreshInstalledApps(context: Context) {
-        val preferences = prefs ?: LauncherPreferences(context).also { prefs = it }
-        val pinned = preferences.pinnedPackages
-        val hidden = preferences.hiddenPackages
-
-        viewModelScope.launch(Dispatchers.IO) {
-            val apps = AppRepository.loadInstalledApps(context, pinned, hidden)
-            val pinned = apps.filter { it.isPinned && !it.isHidden }.sortedBy { it.pinOrder }
-            val visible = apps.filter { !it.isHidden }
-            val hiddenList = apps.filter { it.isHidden }
-            _uiState.update {
-                it.copy(
-                    allApps = apps,
-                    pinnedApps = pinned,
-                    visibleApps = visible,
-                    hiddenAppsList = hiddenList
-                )
-            }
-        }
+        if (appContext == null) appContext = context.applicationContext
+        if (prefs == null) prefs = LauncherPreferences(context)
+        refreshAppsList()
     }
 
     fun handleHomePressed() {
@@ -1732,36 +1718,41 @@ class LauncherViewModel(
     }
 
     fun pinApp(packageName: String) {
-        val currentPinned = _uiState.value.allApps.filter { it.isPinned }.map { it.packageName }.toMutableList()
+        val preferences = prefs ?: return
+        val currentPinned = preferences.pinnedPackages.toMutableList()
         if (!currentPinned.contains(packageName)) {
             currentPinned.add(packageName)
-            prefs?.pinnedPackages = currentPinned
+            preferences.pinnedPackages = currentPinned
             refreshAppsList()
             showStatusMessage(R.string.msg_app_pinned, durationMs = 2000L)
         }
     }
 
     fun unpinApp(packageName: String) {
-        val currentPinned = _uiState.value.allApps.filter { it.isPinned }.map { it.packageName }.toMutableList()
+        val preferences = prefs ?: return
+        val currentPinned = preferences.pinnedPackages.toMutableList()
         if (currentPinned.remove(packageName)) {
-            prefs?.pinnedPackages = currentPinned
+            preferences.pinnedPackages = currentPinned
             refreshAppsList()
             showStatusMessage(R.string.msg_app_unpinned, durationMs = 2000L)
         }
     }
 
     fun hideApp(packageName: String) {
-        val currentHidden = _uiState.value.allApps.filter { it.isHidden }.map { it.packageName }.toMutableSet()
-        currentHidden.add(packageName)
-        prefs?.hiddenPackages = currentHidden
-        refreshAppsList()
-        showStatusMessage(R.string.msg_app_hidden, durationMs = 2000L)
+        val preferences = prefs ?: return
+        val currentHidden = preferences.hiddenPackages.toMutableSet()
+        if (currentHidden.add(packageName)) {
+            preferences.hiddenPackages = currentHidden
+            refreshAppsList()
+            showStatusMessage(R.string.msg_app_hidden, durationMs = 2000L)
+        }
     }
 
     fun unhideApp(packageName: String) {
-        val currentHidden = _uiState.value.allApps.filter { it.isHidden }.map { it.packageName }.toMutableSet()
+        val preferences = prefs ?: return
+        val currentHidden = preferences.hiddenPackages.toMutableSet()
         if (currentHidden.remove(packageName)) {
-            prefs?.hiddenPackages = currentHidden
+            preferences.hiddenPackages = currentHidden
             refreshAppsList()
             showStatusMessage(R.string.msg_app_unhidden, durationMs = 2000L)
         }
@@ -1809,10 +1800,14 @@ class LauncherViewModel(
         _uiState.update { it.copy(activeCatalogSelection = null) }
     }
 
+    private var refreshAppsJob: Job? = null
+
     private fun refreshAppsList() {
         val ctx = appContext ?: return
         val preferences = prefs ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        refreshAppsJob?.cancel()
+        refreshAppsJob = viewModelScope.launch(Dispatchers.IO) {
+            preferences.awaitWrites()
             val apps = AppRepository.loadInstalledApps(
                 ctx,
                 preferences.pinnedPackages,
@@ -1826,7 +1821,10 @@ class LauncherViewModel(
                     allApps = apps,
                     pinnedApps = pinned,
                     visibleApps = visible,
-                    hiddenAppsList = hiddenList
+                    hiddenAppsList = hiddenList,
+                    selectedAppForMenu = it.selectedAppForMenu?.let { selected ->
+                        apps.find { app -> app.packageName == selected.packageName }
+                    }
                 )
             }
         }
