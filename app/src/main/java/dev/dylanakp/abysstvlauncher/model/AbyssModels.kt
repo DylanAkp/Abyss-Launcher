@@ -324,3 +324,17 @@ data class JellyfinDisplayMessage(
     val text: String = "",
     val timeoutMs: Long = 6000L
 )
+
+enum class SkipSegmentType {
+    INTRO,
+    RECAP,
+    CREDITS,
+    PREVIEW
+}
+
+@Immutable
+data class SkipSegment(
+    val type: SkipSegmentType,
+    val startMs: Long,
+    val endMs: Long? = null
+)

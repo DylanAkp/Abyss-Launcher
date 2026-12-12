@@ -8,6 +8,7 @@ import dev.dylanakp.abysstvlauncher.data.MediaLibraryCache
 import dev.dylanakp.abysstvlauncher.data.PlaybackHistoryRepository
 import dev.dylanakp.abysstvlauncher.data.PreferIpv4Dns
 import dev.dylanakp.abysstvlauncher.data.SeerRepository
+import dev.dylanakp.abysstvlauncher.data.SkipSegmentRepository
 import dev.dylanakp.abysstvlauncher.data.TmdbRepository
 import dev.dylanakp.abysstvlauncher.data.WeatherRepository
 import dev.dylanakp.abysstvlauncher.data.local.AbyssDatabase
@@ -66,6 +67,7 @@ val appModule = module {
     single { JellyfinWebSocketClient(get(), get(), get()) }
     single { SeerRepository(get(), get(), get()) }
     single<ISeerRepository> { get<SeerRepository>() }
+    single { SkipSegmentRepository(get(), get()) }
     single { TmdbRepository(get(), get()) }
     single<ITmdbRepository> { get<TmdbRepository>() }
     single { WeatherRepository(get(), get()) }
