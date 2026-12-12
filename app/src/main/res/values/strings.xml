@@ -317,4 +317,8 @@
     <string name="seer_request_success">Request sent successfully on Seer!</string>
     <string name="seer_request_error">Seer error (%1$d): %2$s</string>
     <string name="player_preparing">Preparing playback…</string>
+    <string name="player_skip_intro">Skip Intro</string>
+    <string name="player_skip_recap">Skip Recap</string>
+    <string name="player_skip_credits">Skip Credits</string>
+    <string name="player_skip_preview">Skip Preview</string>
 </resources>
