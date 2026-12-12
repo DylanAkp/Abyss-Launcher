@@ -26,6 +26,7 @@ import dev.dylanakp.abysstvlauncher.data.LibrarySyncResult
 import dev.dylanakp.abysstvlauncher.data.MediaLibraryCache
 import dev.dylanakp.abysstvlauncher.data.PlaybackHistoryRepository
 import dev.dylanakp.abysstvlauncher.data.SeerRepository
+import dev.dylanakp.abysstvlauncher.data.SkipSegmentRepository
 import dev.dylanakp.abysstvlauncher.data.SystemAppHelper
 import dev.dylanakp.abysstvlauncher.data.TmdbRepository
 import dev.dylanakp.abysstvlauncher.data.WeatherInfo
@@ -156,7 +157,8 @@ class LauncherViewModel(
     private val weatherRepository: WeatherRepository,
     private val mediaLibraryCache: MediaLibraryCache,
     private val playbackHistoryRepository: PlaybackHistoryRepository,
-    private val appUpdateRepository: AppUpdateRepository
+    private val appUpdateRepository: AppUpdateRepository,
+    private val skipSegmentRepository: SkipSegmentRepository
 ) : ViewModel() {
 
     private var prefs: LauncherPreferences? = null
@@ -631,8 +633,36 @@ class LauncherViewModel(
                     playbackHistory = updatedHistory
                 )
             }
+            loadSkipSegmentsForSession(state.jellyfinConfig, session)
             } finally {
                 _uiState.update { it.copy(isPreparingPlayback = false) }
+            }
+        }
+    }
+
+    private fun loadSkipSegmentsForSession(config: JellyfinConfig, session: PlayerSession) {
+        if (session.isTrailer) return
+        val itemId = if (session.seasonNumber > 0 || session.seriesId.isNotBlank()) {
+            session.mediaItem.id
+        } else {
+            session.mediaItem.jellyfinId.ifBlank { session.mediaItem.id }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val segments = runCatching {
+                skipSegmentRepository.fetchSegments(
+                    config = config,
+                    itemId = itemId,
+                    tmdbId = session.mediaItem.tmdbId,
+                    seriesId = session.seriesId,
+                    seasonNumber = session.seasonNumber,
+                    episodeNumber = session.episodeNumber
+                )
+            }.getOrDefault(emptyList())
+            if (segments.isEmpty()) return@launch
+            _uiState.update { state ->
+                val active = state.activePlayerSession ?: return@update state
+                if (active.streamUrl != session.streamUrl) return@update state
+                state.copy(activePlayerSession = active.copy(skipSegments = segments))
             }
         }
     }
@@ -889,6 +919,7 @@ class LauncherViewModel(
                     playbackHistory = updatedHistory
                 )
             }
+            loadSkipSegmentsForSession(config, session)
             } finally {
                 _uiState.update { it.copy(isPreparingPlayback = false) }
             }
