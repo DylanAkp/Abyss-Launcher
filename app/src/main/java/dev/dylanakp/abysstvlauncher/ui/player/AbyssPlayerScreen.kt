@@ -356,6 +356,10 @@ fun AbyssPlayerScreen(
                 lastInteractionTick = System.currentTimeMillis()
 
                 if (activeModal != PlayerModalType.NONE) {
+                    if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                        activeModal = PlayerModalType.NONE
+                        return@onPreviewKeyEvent true
+                    }
                     return@onPreviewKeyEvent false
                 }
 
@@ -415,13 +419,38 @@ fun AbyssPlayerScreen(
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
                         if (!showOsd && activeSkipSegment == null) {
                             showOsd = true
                             true
                         } else {
                             false
                         }
+                    }
+                    KeyEvent.KEYCODE_BUTTON_B -> {
+                        if (showOsd) {
+                            showOsd = false
+                        } else {
+                            onBack(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_START -> {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        showOsd = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_Y -> {
+                        showOsd = !showOsd
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_L1 -> {
+                        triggerSeekDelta(-10_000L)
+                        true
+                    }
+                    KeyEvent.KEYCODE_BUTTON_R1 -> {
+                        triggerSeekDelta(10_000L)
+                        true
                     }
                     else -> false
                 }

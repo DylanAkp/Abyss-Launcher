@@ -156,7 +156,14 @@ class MainActivity : ComponentActivity() {
                 return true
             }
         }
-        return super.dispatchKeyEvent(event)
+        val handled = super.dispatchKeyEvent(event)
+        if (!handled && event.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B && event.action == android.view.KeyEvent.ACTION_UP) {
+            if (onBackPressedDispatcher.hasEnabledCallbacks()) {
+                onBackPressedDispatcher.onBackPressed()
+                return true
+            }
+        }
+        return handled
     }
 
     override fun onResume() {
