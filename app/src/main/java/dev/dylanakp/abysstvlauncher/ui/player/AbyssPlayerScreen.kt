@@ -85,6 +85,8 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import dev.dylanakp.abysstvlauncher.model.MediaItem
 import dev.dylanakp.abysstvlauncher.model.SeriesEpisode
+import dev.dylanakp.abysstvlauncher.model.SkipSegment
+import dev.dylanakp.abysstvlauncher.model.SkipSegmentType
 import dev.dylanakp.abysstvlauncher.theme.AbyssBorderFocus
 import dev.dylanakp.abysstvlauncher.theme.AbyssBorderHairline
 import dev.dylanakp.abysstvlauncher.theme.AbyssColorAccent
@@ -115,7 +117,8 @@ data class PlayerSession(
     val seriesId: String = "",
     val seasonNumber: Int = 0,
     val episodeNumber: Int = 0,
-    val nextEpisode: SeriesEpisode? = null
+    val nextEpisode: SeriesEpisode? = null,
+    val skipSegments: List<SkipSegment> = emptyList()
 )
 
 enum class PlayerModalType {
@@ -151,8 +154,18 @@ fun AbyssPlayerScreen(
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var activeModal by remember { mutableStateOf(PlayerModalType.NONE) }
 
-    LaunchedEffect(showOsd) {
-        playerManager.setPositionPollingEnabled(showOsd)
+    val hasSkipSegments = session.skipSegments.isNotEmpty()
+    LaunchedEffect(showOsd, hasSkipSegments) {
+        playerManager.setPositionPollingEnabled(showOsd || hasSkipSegments)
+    }
+
+    val positionState by playerManager.positionState.collectAsStateWithLifecycle()
+    val activeSkipSegment = remember(positionState.currentPositionMs, session.skipSegments, durationMs) {
+        val pos = positionState.currentPositionMs
+        session.skipSegments.firstOrNull { seg ->
+            val end = seg.endMs ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+            pos in seg.startMs until end
+        }
     }
 
     // Rapid D-Pad seek accumulation state (-10s / +10s, +20s, +30s...)
@@ -170,6 +183,7 @@ fun AbyssPlayerScreen(
     val playPauseFocusRequester = focusSlots.requester(FocusSlotHolder.PLAYER_OSD)
     val resumeButtonFocusRequester = remember { FocusRequester() }
     val retryButtonFocusRequester = remember { FocusRequester() }
+    val skipButtonFocusRequester = remember { FocusRequester() }
 
     var lastReportNanos by remember { mutableLongStateOf(Long.MIN_VALUE) }
     val activeSessionId = session.streamUrl
@@ -298,6 +312,7 @@ fun AbyssPlayerScreen(
         activeModal != PlayerModalType.NONE -> "modal"
         showResumePrompt && showOsd -> "resume"
         showOsd -> "osd"
+        !showResumePrompt && activeSkipSegment != null -> "skip"
         else -> "root"
     }
     LaunchedEffect(focusTargetKey) {
@@ -307,7 +322,12 @@ fun AbyssPlayerScreen(
             "error" -> retryButtonFocusRequester.safeRequestFocus()
             "resume" -> resumeButtonFocusRequester.safeRequestFocus()
             "osd" -> playPauseFocusRequester.safeRequestFocus()
-            "root" -> rootFocusRequester.safeRequestFocus()
+            "skip" -> skipButtonFocusRequester.safeRequestFocus()
+            "root" -> {
+                rootFocusRequester.safeRequestFocus()
+                delay(180L)
+                rootFocusRequester.safeRequestFocus()
+            }
         }
     }
 
@@ -396,7 +416,7 @@ fun AbyssPlayerScreen(
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (!showOsd) {
+                        if (!showOsd && activeSkipSegment == null) {
                             showOsd = true
                             true
                         } else {
@@ -602,6 +622,48 @@ fun AbyssPlayerScreen(
                 },
                 onExit = { onBack(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs) }
             )
+        }
+
+        // 4.5. Skip Segment Floating Pill (Intro / Recap / Credits / Preview)
+        val skipTarget = activeSkipSegment
+        AnimatedVisibility(
+            visible = skipTarget != null && playerError == null && activeModal == PlayerModalType.NONE && !showResumePrompt,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 36.dp, bottom = if (showOsd) 148.dp else 40.dp)
+        ) {
+            if (skipTarget != null) {
+                val skipLabel = when (skipTarget.type) {
+                    SkipSegmentType.INTRO -> stringResource(R.string.player_skip_intro)
+                    SkipSegmentType.RECAP -> stringResource(R.string.player_skip_recap)
+                    SkipSegmentType.CREDITS -> stringResource(R.string.player_skip_credits)
+                    SkipSegmentType.PREVIEW -> stringResource(R.string.player_skip_preview)
+                }
+                OsdPillButton(
+                    label = skipLabel,
+                    icon = AbyssIconType.SKIP_NEXT,
+                    isPrimary = true,
+                    focusRequester = skipButtonFocusRequester,
+                    onClick = {
+                        if (showOsd) {
+                            playPauseFocusRequester.safeRequestFocus()
+                        } else {
+                            rootFocusRequester.safeRequestFocus()
+                        }
+                        val endMs = skipTarget.endMs
+                        if (skipTarget.type == SkipSegmentType.CREDITS && endMs == null && session.nextEpisode != null) {
+                            reportProgress(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs, true)
+                            onPlayNextEpisode(session.nextEpisode)
+                        } else {
+                            val target = (endMs ?: durationMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
+                            playerManager.seekTo(target)
+                        }
+                        lastInteractionTick = System.currentTimeMillis()
+                    }
+                )
+            }
         }
 
         // 5. Audio / Subtitle / Live Channel Selection Side Drawer Modal
