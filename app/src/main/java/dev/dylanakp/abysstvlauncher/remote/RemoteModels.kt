@@ -50,6 +50,24 @@ data class SeekCommand(
 )
 
 @Serializable
+data class SkipCommand(
+    val type: String? = null,
+    val startMs: Long? = null
+)
+
+@Serializable
+data class PowerCommand(
+    val action: String = "TOGGLE"
+)
+
+@Serializable
+data class RemoteSkipSegment(
+    val type: String,
+    val startMs: Long,
+    val endMs: Long? = null
+)
+
+@Serializable
 data class NowPlayingState(
     val isPlaying: Boolean,
     val title: String,
@@ -58,7 +76,9 @@ data class NowPlayingState(
     val artworkUrl: String? = null,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val isInternalPlayer: Boolean = false
+    val isInternalPlayer: Boolean = false,
+    val activeSkipSegment: RemoteSkipSegment? = null,
+    val skipSegments: List<RemoteSkipSegment> = emptyList()
 )
 
 @Serializable
@@ -73,6 +93,9 @@ data class TvRemoteState(
     val volume: Int = 0,
     val maxVolume: Int = 100,
     val isMuted: Boolean = false,
+    val isScreenOn: Boolean = true,
+    val isDreaming: Boolean = false,
+    val language: String = "auto",
     val canRingRemote: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val notificationAccessEnabled: Boolean = false,
