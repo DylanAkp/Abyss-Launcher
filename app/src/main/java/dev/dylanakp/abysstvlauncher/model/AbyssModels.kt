@@ -338,3 +338,9 @@ data class SkipSegment(
     val startMs: Long,
     val endMs: Long? = null
 )
+
+fun List<SkipSegment>.activeAt(positionMs: Long, durationMs: Long): SkipSegment? =
+    firstOrNull { seg ->
+        val end = seg.endMs ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        positionMs in seg.startMs until end
+    }

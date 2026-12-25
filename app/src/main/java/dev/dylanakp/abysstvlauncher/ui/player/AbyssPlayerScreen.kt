@@ -87,6 +87,7 @@ import dev.dylanakp.abysstvlauncher.model.MediaItem
 import dev.dylanakp.abysstvlauncher.model.SeriesEpisode
 import dev.dylanakp.abysstvlauncher.model.SkipSegment
 import dev.dylanakp.abysstvlauncher.model.SkipSegmentType
+import dev.dylanakp.abysstvlauncher.model.activeAt
 import dev.dylanakp.abysstvlauncher.theme.AbyssBorderFocus
 import dev.dylanakp.abysstvlauncher.theme.AbyssBorderHairline
 import dev.dylanakp.abysstvlauncher.theme.AbyssColorAccent
@@ -158,14 +159,15 @@ fun AbyssPlayerScreen(
     LaunchedEffect(showOsd, hasSkipSegments) {
         playerManager.setPositionPollingEnabled(showOsd || hasSkipSegments)
     }
+    LaunchedEffect(session.streamUrl, session.skipSegments) {
+        if (session.skipSegments.isNotEmpty()) {
+            playerManager.updateSkipSegments(session.streamUrl, session.skipSegments)
+        }
+    }
 
     val positionState by playerManager.positionState.collectAsStateWithLifecycle()
     val activeSkipSegment = remember(positionState.currentPositionMs, session.skipSegments, durationMs) {
-        val pos = positionState.currentPositionMs
-        session.skipSegments.firstOrNull { seg ->
-            val end = seg.endMs ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-            pos in seg.startMs until end
-        }
+        session.skipSegments.activeAt(positionState.currentPositionMs, durationMs)
     }
 
     // Rapid D-Pad seek accumulation state (-10s / +10s, +20s, +30s...)

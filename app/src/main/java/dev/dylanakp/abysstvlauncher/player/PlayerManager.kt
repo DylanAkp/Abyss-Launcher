@@ -32,6 +32,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import dev.dylanakp.abysstvlauncher.R
 import dev.dylanakp.abysstvlauncher.data.LauncherPreferences
+import dev.dylanakp.abysstvlauncher.model.SkipSegment
 import dev.dylanakp.abysstvlauncher.model.TRACK_LANGUAGE_CODES
 import dev.dylanakp.abysstvlauncher.model.TrackPreference
 import dev.dylanakp.abysstvlauncher.ui.player.PlayerSession
@@ -87,6 +88,7 @@ interface PlayerManager {
     val currentSession: StateFlow<PlayerSession?>
 
     fun setPositionPollingEnabled(enabled: Boolean)
+    fun updateSkipSegments(streamUrl: String, segments: List<SkipSegment>)
 
     fun prepare(context: Context, session: PlayerSession)
     fun play()
@@ -152,6 +154,16 @@ class PlayerManagerImpl(
             startProgressPolling()
         } else if (!enabled) {
             stopProgressPolling()
+        }
+    }
+
+    override fun updateSkipSegments(streamUrl: String, segments: List<SkipSegment>) {
+        _currentSession.update { current ->
+            if (current != null && current.streamUrl == streamUrl && current.skipSegments != segments) {
+                current.copy(skipSegments = segments)
+            } else {
+                current
+            }
         }
     }
 
