@@ -21,7 +21,7 @@ class BootReceiver : BroadcastReceiver(), KoinComponent {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val prefs = preferences.dataFlow.first()
-                if (prefs[REMOTE_ENABLED_KEY] ?: true) {
+                if (prefs[REMOTE_ENABLED_KEY] == true) {
                     RemoteBridgeService.start(context)
                 }
             } finally {

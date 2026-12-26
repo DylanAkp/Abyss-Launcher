@@ -17,6 +17,11 @@ import androidx.core.app.NotificationCompat
 import dev.dylanakp.abysstvlauncher.MainActivity
 import dev.dylanakp.abysstvlauncher.R
 import dev.dylanakp.abysstvlauncher.data.LauncherPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
 class RemoteBridgeService : Service() {
@@ -25,14 +30,19 @@ class RemoteBridgeService : Service() {
     private val controller: TvCommandController by inject()
     private val preferences: LauncherPreferences by inject()
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var configuredMdnsName = DEFAULT_MDNS_NAME
     private var mdnsName = DEFAULT_MDNS_NAME
     private var registrationAttempts = 0
 
+    @Volatile
+    private var isDestroyedService = false
+
     override fun onCreate() {
         super.onCreate()
+        isDestroyedService = false
         createNotificationChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -44,26 +54,35 @@ class RemoteBridgeService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        httpServer.start(TvCommandController.DEFAULT_PORT)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!preferences.remoteServerEnabled) {
-            stopSelf()
-            return START_NOT_STICKY
+        val requestedName = intent?.getStringExtra(EXTRA_SERVICE_NAME)
+            ?.takeIf { it.isNotBlank() }
+        serviceScope.launch {
+            preferences.awaitLoaded()
+            if (isDestroyedService) return@launch
+            if (!preferences.remoteServerEnabled) {
+                stopSelf()
+                return@launch
+            }
+            if (requestedName != null) {
+                configuredMdnsName = requestedName
+            }
+            mdnsName = configuredMdnsName
+            registrationAttempts = 0
+            if (!httpServer.isRunning) {
+                httpServer.start(TvCommandController.DEFAULT_PORT)
+            }
+            unregisterMdns()
+            registerMdns(TvCommandController.DEFAULT_PORT)
         }
-        configuredMdnsName = intent?.getStringExtra(EXTRA_SERVICE_NAME)
-            ?.takeIf { it.isNotBlank() } ?: DEFAULT_MDNS_NAME
-        mdnsName = configuredMdnsName
-        if (!httpServer.isRunning) {
-            httpServer.start(TvCommandController.DEFAULT_PORT)
-        }
-        unregisterMdns()
-        registerMdns(TvCommandController.DEFAULT_PORT)
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
+        isDestroyedService = true
+        serviceScope.cancel()
         unregisterMdns()
         httpServer.stop()
         super.onDestroy()
@@ -71,7 +90,9 @@ class RemoteBridgeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Synchronized
     private fun registerMdns(port: Int) {
+        if (isDestroyedService) return
         runCatching {
             val mgr = getSystemService(Context.NSD_SERVICE) as NsdManager
             nsdManager = mgr
@@ -115,6 +136,7 @@ class RemoteBridgeService : Service() {
         }
     }
 
+    @Synchronized
     private fun unregisterMdns() {
         val listener = registrationListener ?: return
         runCatching { nsdManager?.unregisterService(listener) }
@@ -126,7 +148,7 @@ class RemoteBridgeService : Service() {
         val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Abyss Web Remote",
+            getString(R.string.remote_accessibility_label),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             setShowBadge(false)
@@ -145,7 +167,7 @@ class RemoteBridgeService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Abyss Web Remote")
+            .setContentTitle(getString(R.string.remote_accessibility_label))
             .setContentText("http://$ip:${TvCommandController.DEFAULT_PORT}")
             .setOngoing(true)
             .setSilent(true)

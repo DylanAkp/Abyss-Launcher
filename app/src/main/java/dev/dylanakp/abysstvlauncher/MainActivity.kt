@@ -69,8 +69,11 @@ class MainActivity : ComponentActivity() {
                 addDataScheme("package")
             }
         )
-        if (preferences.remoteServerEnabled) {
-            RemoteBridgeService.start(this)
+        lifecycleScope.launch {
+            preferences.awaitLoaded()
+            if (preferences.remoteServerEnabled) {
+                RemoteBridgeService.start(this@MainActivity)
+            }
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -170,6 +173,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         remoteController.attachActivity(this)
         viewModel.onActivityResumed()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        remoteController.onActivityFocusChanged(this, hasFocus)
     }
 
     override fun onDestroy() {
