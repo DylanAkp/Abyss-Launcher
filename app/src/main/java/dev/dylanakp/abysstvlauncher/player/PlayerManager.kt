@@ -89,6 +89,8 @@ interface PlayerManager {
 
     fun setPositionPollingEnabled(enabled: Boolean)
     fun updateSkipSegments(streamUrl: String, segments: List<SkipSegment>)
+    fun currentPositionMs(): Long
+    fun currentDurationMs(): Long
 
     fun prepare(context: Context, session: PlayerSession)
     fun play()
@@ -98,6 +100,8 @@ interface PlayerManager {
     fun seekBy(deltaMs: Long)
     fun selectAudioTrack(group: Tracks.Group, trackIndex: Int)
     fun selectSubtitleTrack(group: Tracks.Group?, trackIndex: Int, isOff: Boolean)
+    fun selectAudioTrackByListIndex(index: Int): Boolean
+    fun selectSubtitleTrackByListIndex(index: Int): Boolean
     fun retry(context: Context, session: PlayerSession)
     fun release()
     fun attachPlayerView(playerView: PlayerView)
@@ -165,6 +169,28 @@ class PlayerManagerImpl(
                 current
             }
         }
+    }
+
+    override fun currentPositionMs(): Long {
+        if (!isPlayerCreated) return _positionState.value.currentPositionMs
+        return runCatching {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                player.currentPosition.coerceAtLeast(0L)
+            } else {
+                _positionState.value.currentPositionMs
+            }
+        }.getOrDefault(_positionState.value.currentPositionMs)
+    }
+
+    override fun currentDurationMs(): Long {
+        if (!isPlayerCreated) return _state.value.durationMs
+        return runCatching {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                player.duration.coerceAtLeast(0L).takeIf { it > 0L } ?: _state.value.durationMs
+            } else {
+                _state.value.durationMs
+            }
+        }.getOrDefault(_state.value.durationMs)
     }
 
     @Volatile
@@ -246,9 +272,10 @@ class PlayerManagerImpl(
     private fun updateAudioRouting() {
         if (!isPlayerCreated) return
         // Re-trigger track selection so AudioSink re-evaluates passthrough vs PCM stereo downmix
+        val maxCh = if (isBluetoothOrHeadsetConnected) 2 else Int.MAX_VALUE
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
-            .setMaxAudioChannelCount(Int.MAX_VALUE)
+            .setMaxAudioChannelCount(maxCh)
             .build()
     }
 
@@ -337,6 +364,10 @@ class PlayerManagerImpl(
                 )
             }
             _positionState.update { it.copy(currentPositionMs = pos) }
+            if (dur > 0L) {
+                _currentSession.value?.let { updateMediaSessionMetadata(it, dur) }
+            }
+            updateMediaSessionPlaybackState(player.isPlaying)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -395,29 +426,46 @@ class PlayerManagerImpl(
     }
 
     override fun prepare(context: Context, session: PlayerSession) {
+        prepareInternal(context, session, preserveManualTracks = false)
+    }
+
+    private fun prepareInternal(context: Context, session: PlayerSession, preserveManualTracks: Boolean) {
         registerAudioDeviceCallback()
         _currentSession.value = session
-        userSelectedAudio = false
-        userSelectedSubtitle = false
+        if (!preserveManualTracks) {
+            userSelectedAudio = false
+            userSelectedSubtitle = false
+        }
         val seriesPref = session.seriesId.takeIf { it.isNotBlank() }
             ?.let { preferences.seriesTrackPreference(it) }
             ?: TrackPreference()
         currentTrackPreference = seriesPref.resolveWith(preferences.trackPreference)
+        val initialPos = when {
+            session.startPositionMs > 0L -> session.startPositionMs
+            session.savedResumePositionMs > 15_000L -> session.savedResumePositionMs
+            else -> 0L
+        }
+        _positionState.value = PlayerPositionState(currentPositionMs = initialPos, bufferedPositionMs = 0L)
         _state.update {
             it.copy(
                 error = null,
                 isBuffering = true,
-                isEnded = false
+                isEnded = false,
+                durationMs = if (preserveManualTracks) it.durationMs else 0L
             )
         }
 
-        player.trackSelectionParameters = player.trackSelectionParameters
+        val trackBuilder = player.trackSelectionParameters
             .buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
             .setSelectUndeterminedTextLanguage(false)
-            .setMaxAudioChannelCount(Int.MAX_VALUE)
-            .build()
+            .setMaxAudioChannelCount(if (isBluetoothOrHeadsetConnected) 2 else Int.MAX_VALUE)
+        if (!preserveManualTracks) {
+            trackBuilder
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, currentTrackPreference?.subtitleOff == true)
+        }
+        player.trackSelectionParameters = trackBuilder.build()
 
         ensureMediaSession(context, session)
 
@@ -425,14 +473,12 @@ class PlayerManagerImpl(
         httpDataSourceFactory.setDefaultRequestProperties(
             if (token.isNotBlank()) mapOf("X-Emby-Token" to token) else emptyMap()
         )
-        val item = ExoMediaItem.fromUri(session.rawStreamUrl)
+        val streamUri = session.streamUrl.ifBlank { session.rawStreamUrl }
+        val item = ExoMediaItem.fromUri(streamUri)
         player.setMediaItem(item)
 
-        if (session.startPositionMs > 0L) {
-            player.seekTo(session.startPositionMs)
-        } else if (session.savedResumePositionMs > 15_000L) {
-            player.seekTo(session.savedResumePositionMs)
-            _positionState.update { it.copy(currentPositionMs = session.savedResumePositionMs) }
+        if (initialPos > 0L) {
+            player.seekTo(initialPos)
         }
 
         player.prepare()
@@ -458,6 +504,7 @@ class PlayerManagerImpl(
     override fun seekTo(positionMs: Long) {
         player.seekTo(positionMs)
         _positionState.update { it.copy(currentPositionMs = positionMs) }
+        updateMediaSessionPlaybackState(player.isPlaying)
     }
 
     override fun seekBy(deltaMs: Long) {
@@ -504,14 +551,27 @@ class PlayerManagerImpl(
         userSelectedSubtitle = true
     }
 
+    override fun selectAudioTrackByListIndex(index: Int): Boolean {
+        val option = _state.value.audioTracks.getOrNull(index) ?: return false
+        val group = option.group ?: return false
+        selectAudioTrack(group, option.trackIndex)
+        return true
+    }
+
+    override fun selectSubtitleTrackByListIndex(index: Int): Boolean {
+        val option = _state.value.subtitleTracks.getOrNull(index) ?: return false
+        selectSubtitleTrack(option.group, option.trackIndex, option.isOffOption)
+        return true
+    }
+
     private fun saveSeriesTrackPreference(block: (TrackPreference) -> TrackPreference) {
         val seriesId = _currentSession.value?.seriesId?.takeIf { it.isNotBlank() } ?: return
         preferences.setSeriesTrackPreference(seriesId, block(preferences.seriesTrackPreference(seriesId)))
     }
 
     override fun retry(context: Context, session: PlayerSession) {
-        val resumePos = player.currentPosition.coerceAtLeast(0L)
-        prepare(context, session.copy(startPositionMs = resumePos))
+        val resumePos = currentPositionMs()
+        prepareInternal(context, session.copy(startPositionMs = resumePos), preserveManualTracks = true)
     }
 
     override fun attachPlayerView(playerView: PlayerView) {
@@ -535,14 +595,20 @@ class PlayerManagerImpl(
             })
             mediaSession = it
         }
-        ms.setMetadata(
-            android.media.MediaMetadata.Builder()
-                .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, session.title)
-                .putString(android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, session.subtitle)
-                .build()
-        )
+        updateMediaSessionMetadata(session, _state.value.durationMs)
         ms.isActive = true
         updateMediaSessionPlaybackState(player.isPlaying)
+    }
+
+    private fun updateMediaSessionMetadata(session: PlayerSession, durationMs: Long) {
+        val ms = mediaSession ?: return
+        val builder = android.media.MediaMetadata.Builder()
+            .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, session.title)
+            .putString(android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, session.subtitle)
+        if (durationMs > 0L) {
+            builder.putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, durationMs)
+        }
+        ms.setMetadata(builder.build())
     }
 
     private fun updateMediaSessionPlaybackState(isPlaying: Boolean) {
@@ -580,13 +646,16 @@ class PlayerManagerImpl(
             it.release()
         }
         mediaSession = null
-        player.stop()
-        player.clearMediaItems()
-        player.trackSelectionParameters = player.trackSelectionParameters
-            .buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            .build()
+        if (isPlayerCreated) {
+            player.stop()
+            player.clearMediaItems()
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+        }
+        _positionState.value = PlayerPositionState()
         _state.update { PlayerPlaybackState() }
         _currentSession.value = null
     }

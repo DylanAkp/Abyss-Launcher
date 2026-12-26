@@ -1,6 +1,7 @@
 package dev.dylanakp.abysstvlauncher.ui.player
 
 import android.view.KeyEvent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -299,7 +302,6 @@ fun PlayerOsdOverlay(
                                     }
                                 } else false
                             }
-                            .focusable()
                     ) {
                         Box(
                             modifier = Modifier
@@ -307,6 +309,25 @@ fun PlayerOsdOverlay(
                                 .fillMaxWidth(bufferedFraction)
                                 .background(Color(0x55FFFFFF))
                         )
+                        if (session.skipSegments.isNotEmpty()) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val totalW = size.width
+                                val totalH = size.height
+                                session.skipSegments.forEach { seg ->
+                                    val segEnd = (seg.endMs ?: durationMs).coerceIn(seg.startMs, durationMs)
+                                    val startFrac = (seg.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                    val endFrac = (segEnd.toFloat() / durationMs.toFloat()).coerceIn(startFrac, 1f)
+                                    if (endFrac > startFrac) {
+                                        val isActive = effectivePos >= seg.startMs && effectivePos < segEnd
+                                        drawRect(
+                                            color = if (isActive) Color(0xCC8AB4F8) else Color(0x668AB4F8),
+                                            topLeft = Offset(startFrac * totalW, 0f),
+                                            size = Size((endFrac - startFrac) * totalW, totalH)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
@@ -346,7 +367,7 @@ fun PlayerOsdOverlay(
                     )
                 }
 
-                Spacer(modifier = Modifier.weight(1f, fill = false))
+                Spacer(modifier = Modifier.weight(1f))
 
                 val activeAudioLabel = audioTracks.firstOrNull { it.isSelected }?.label
                 val audioTitle = stringResource(R.string.audio_tracks_title)

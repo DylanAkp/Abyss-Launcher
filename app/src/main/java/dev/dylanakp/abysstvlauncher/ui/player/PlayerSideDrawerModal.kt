@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -66,9 +67,15 @@ fun PlayerSideDrawerModal(
         PlayerModalType.NONE -> ""
     }
 
+    val hasTrackItems = when (modalType) {
+        PlayerModalType.AUDIO_TRACKS -> audioTracks.isNotEmpty()
+        PlayerModalType.SUBTITLE_TRACKS -> subtitleTracks.isNotEmpty()
+        PlayerModalType.NONE -> false
+    }
+
     AbyssModalHost(
         onDismiss = onClose,
-        initialFocusRequester = firstItemRequester,
+        initialFocusRequester = if (hasTrackItems) firstItemRequester else closeBtnRequester,
         scrimColor = Color(0xF0141824),
         restoreFocusTo = LocalFocusSlots.current.requester(FocusSlotHolder.PLAYER_OSD),
         contentAlignment = Alignment.CenterEnd
@@ -116,7 +123,9 @@ fun PlayerSideDrawerModal(
                             )
                         } else {
                             val selectedIdx = audioTracks.indexOfFirst { it.isSelected }.coerceAtLeast(0)
+                            val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIdx)
                             LazyColumn(
+                                state = listState,
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(bottom = 16.dp)
                             ) {
@@ -134,7 +143,9 @@ fun PlayerSideDrawerModal(
                     }
                     PlayerModalType.SUBTITLE_TRACKS -> {
                         val selectedIdx = subtitleTracks.indexOfFirst { it.isSelected }.coerceAtLeast(0)
+                        val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIdx)
                         LazyColumn(
+                            state = listState,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(bottom = 16.dp)
                         ) {

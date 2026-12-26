@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import dev.dylanakp.abysstvlauncher.R
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -154,6 +156,13 @@ fun AbyssPlayerScreen(
     var showOsd by remember { mutableStateOf(true) }
     var lastInteractionTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var activeModal by remember { mutableStateOf(PlayerModalType.NONE) }
+    var lastModalType by remember { mutableStateOf(PlayerModalType.AUDIO_TRACKS) }
+    LaunchedEffect(activeModal) {
+        if (activeModal != PlayerModalType.NONE) {
+            lastModalType = activeModal
+        }
+    }
+    var consumedButtonBDown by remember { mutableStateOf(false) }
 
     val hasSkipSegments = session.skipSegments.isNotEmpty()
     LaunchedEffect(showOsd, hasSkipSegments) {
@@ -344,28 +353,45 @@ fun AbyssPlayerScreen(
     }
 
     BackHandler(enabled = activeModal == PlayerModalType.NONE) {
-        onBack(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs)
+        if (showOsd) {
+            showOsd = false
+        } else {
+            onBack(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs)
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AbyssVoid)
+            .focusProperties {
+                onExit = { cancelFocusChange() }
+            }
+            .focusGroup()
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
-                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                val native = event.nativeKeyEvent
+                if (native.keyCode == KeyEvent.KEYCODE_BUTTON_B && native.action == KeyEvent.ACTION_UP) {
+                    if (consumedButtonBDown) {
+                        consumedButtonBDown = false
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 lastInteractionTick = System.currentTimeMillis()
 
                 if (activeModal != PlayerModalType.NONE) {
-                    if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                    if (native.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                        consumedButtonBDown = true
                         activeModal = PlayerModalType.NONE
                         return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
                 }
 
-                when (event.nativeKeyEvent.keyCode) {
+                when (native.keyCode) {
                     KeyEvent.KEYCODE_HOME -> {
                         onBack(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs)
                         true
@@ -430,6 +456,7 @@ fun AbyssPlayerScreen(
                         }
                     }
                     KeyEvent.KEYCODE_BUTTON_B -> {
+                        consumedButtonBDown = true
                         if (showOsd) {
                             showOsd = false
                         } else {
@@ -684,7 +711,10 @@ fun AbyssPlayerScreen(
                             rootFocusRequester.safeRequestFocus()
                         }
                         val endMs = skipTarget.endMs
-                        if (skipTarget.type == SkipSegmentType.CREDITS && endMs == null && session.nextEpisode != null) {
+                        val isEndOfEpisodeCredits = skipTarget.type == SkipSegmentType.CREDITS &&
+                            session.nextEpisode != null &&
+                            (endMs == null || (durationMs > 0L && endMs >= durationMs - 5_000L))
+                        if (isEndOfEpisodeCredits) {
                             reportProgress(exoPlayer.currentPosition.coerceAtLeast(0L), durationMs, true)
                             onPlayNextEpisode(session.nextEpisode)
                         } else {
@@ -705,7 +735,7 @@ fun AbyssPlayerScreen(
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
             PlayerSideDrawerModal(
-                modalType = activeModal,
+                modalType = lastModalType,
                 audioTracks = audioTracks,
                 subtitleTracks = subtitleTracks,
                 onSelectAudio = { opt ->
