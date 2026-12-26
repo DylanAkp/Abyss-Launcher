@@ -147,6 +147,15 @@ class RemotePairingAndKeyHelperTest {
             RemotePairingAndKeyHelper.resolveSkipAction(openCreditsWithNext, positionMs = 2_150_000L, durationMs = 2_400_000L)
         )
 
+        val boundedCreditsAtEndWithNext = testSession(
+            segments = listOf(SkipSegment(SkipSegmentType.CREDITS, startMs = 2_100_000L, endMs = 2_398_000L)),
+            nextEpisode = nextEp
+        )
+        assertEquals(
+            RemotePairingAndKeyHelper.SkipAction.PlayNextEpisode(nextEp),
+            RemotePairingAndKeyHelper.resolveSkipAction(boundedCreditsAtEndWithNext, positionMs = 2_150_000L, durationMs = 2_400_000L)
+        )
+
         val boundedCreditsWithPostCreditScene = testSession(
             segments = listOf(SkipSegment(SkipSegmentType.CREDITS, startMs = 2_100_000L, endMs = 2_320_000L)),
             nextEpisode = nextEp

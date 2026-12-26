@@ -84,7 +84,10 @@ internal object RemotePairingAndKeyHelper {
             return null
         }
         val endMs = active.endMs
-        if (active.type == SkipSegmentType.CREDITS && endMs == null && session.nextEpisode != null) {
+        val isEndOfEpisodeCredits = active.type == SkipSegmentType.CREDITS &&
+            session.nextEpisode != null &&
+            (endMs == null || (durationMs > 0L && endMs >= durationMs - 5_000L))
+        if (isEndOfEpisodeCredits) {
             return SkipAction.PlayNextEpisode(session.nextEpisode)
         }
         val target = when {

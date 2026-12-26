@@ -15,7 +15,9 @@ import android.os.SystemClock
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
+import androidx.core.content.ContextCompat
 import dev.dylanakp.abysstvlauncher.MainActivity
 import dev.dylanakp.abysstvlauncher.data.LauncherPreferences
 import dev.dylanakp.abysstvlauncher.data.SystemAppHelper
@@ -24,9 +26,13 @@ import dev.dylanakp.abysstvlauncher.domain.repository.MediaLibraryCache
 import dev.dylanakp.abysstvlauncher.domain.repository.PlaybackHistoryRepository
 import dev.dylanakp.abysstvlauncher.model.MediaCategory
 import dev.dylanakp.abysstvlauncher.model.MediaItem
+import dev.dylanakp.abysstvlauncher.model.SeriesDetails
 import dev.dylanakp.abysstvlauncher.model.SeriesEpisode
 import dev.dylanakp.abysstvlauncher.model.activeAt
 import dev.dylanakp.abysstvlauncher.player.PlayerManager
+import dev.dylanakp.abysstvlauncher.ui.components.resolveEpisodeProgress
+import dev.dylanakp.abysstvlauncher.ui.components.resolveEpisodeSavedPosition
+import dev.dylanakp.abysstvlauncher.ui.components.resolveSeriesResumeTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,13 +75,14 @@ class TvCommandController(
     private var pairFailures = 0
     private val iconCache = android.util.LruCache<String, ByteArray>(64)
     private val mediaById = android.util.LruCache<String, MediaItem>(500)
+    private val seriesDetailsById = android.util.LruCache<String, SeriesDetails>(32)
     private val keyChannel = kotlinx.coroutines.channels.Channel<Pair<String, Boolean>>(32)
 
-    private val pendingPlayMedia = AtomicReference<MediaItem?>(null)
-    private val _playMediaRequests = MutableSharedFlow<MediaItem>(extraBufferCapacity = 4)
-    val playMediaRequests: kotlinx.coroutines.flow.Flow<MediaItem> = flow {
-        pendingPlayMedia.getAndSet(null)?.let { emit(it) }
-        emitAll(_playMediaRequests.asSharedFlow())
+    private val pendingPlaybackRequest = AtomicReference<RemotePlaybackRequest?>(null)
+    private val _playbackRequests = MutableSharedFlow<RemotePlaybackRequest>(extraBufferCapacity = 4)
+    val playbackRequests: kotlinx.coroutines.flow.Flow<RemotePlaybackRequest> = flow {
+        pendingPlaybackRequest.getAndSet(null)?.let { emit(it) }
+        emitAll(_playbackRequests.asSharedFlow())
     }
 
     private val _nextEpisodeRequests = MutableSharedFlow<SeriesEpisode>(extraBufferCapacity = 2)
@@ -146,6 +153,23 @@ class TvCommandController(
                 refreshState()
             }
         }, powerFilter)
+
+        val volumeFilter = IntentFilter().apply {
+            addAction(ACTION_VOLUME_CHANGED)
+            addAction(ACTION_STREAM_MUTE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        refreshState()
+                    }
+                },
+                volumeFilter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
 
         scope.launch {
             for ((key, longPress) in keyChannel) {
@@ -339,8 +363,27 @@ class TvCommandController(
                     positionMs = posMs,
                     durationMs = durMs,
                     isInternalPlayer = true,
+                    videoResolutionBadge = pState.videoResolutionBadge,
                     activeSkipSegment = activeSkip,
-                    skipSegments = session.skipSegments.map(RemotePairingAndKeyHelper::toRemoteSkipSegment)
+                    skipSegments = session.skipSegments.map(RemotePairingAndKeyHelper::toRemoteSkipSegment),
+                    audioTracks = pState.audioTracks.mapIndexed { idx, opt ->
+                        RemoteTrackOption(
+                            index = idx,
+                            label = opt.label,
+                            subLabel = opt.subLabel,
+                            isSelected = opt.isSelected,
+                            isOff = opt.isOffOption
+                        )
+                    },
+                    subtitleTracks = pState.subtitleTracks.mapIndexed { idx, opt ->
+                        RemoteTrackOption(
+                            index = idx,
+                            label = opt.label,
+                            subLabel = opt.subLabel,
+                            isSelected = opt.isSelected,
+                            isOff = opt.isOffOption
+                        )
+                    }
                 )
             }
             ext != null -> {
@@ -482,11 +525,7 @@ class TvCommandController(
         if (activeAbyss != null) {
             activeAbyss.runOnUiThread {
                 val targetView = resolveTargetRootView(activeAbyss) ?: return@runOnUiThread
-                val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-                val events = kcm.getEvents(safeText.toCharArray())
-                if (events != null) {
-                    events.forEach { targetView.dispatchKeyEvent(it) }
-                }
+                dispatchUtf8TextToView(targetView, safeText)
             }
             return
         }
@@ -494,15 +533,40 @@ class TvCommandController(
         val fallbackActivity = foregroundActivity?.get()?.takeIf { !it.isFinishing } ?: return
         fallbackActivity.runOnUiThread {
             val targetView = resolveTargetRootView(fallbackActivity) ?: return@runOnUiThread
-            val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-            val events = kcm.getEvents(safeText.toCharArray())
-            if (events != null) {
-                events.forEach { targetView.dispatchKeyEvent(it) }
+            dispatchUtf8TextToView(targetView, safeText)
+        }
+    }
+
+    private fun dispatchUtf8TextToView(targetView: View, text: String) {
+        val focused = targetView.findFocus() ?: targetView
+        val committed = runCatching {
+            val ic = focused.onCreateInputConnection(EditorInfo())
+            ic != null && ic.commitText(text, 1)
+        }.getOrDefault(false)
+        if (committed) return
+
+        val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+        val events = kcm.getEvents(text.toCharArray())
+        if (events != null) {
+            events.forEach { targetView.dispatchKeyEvent(it) }
+            return
+        }
+
+        if (RemoteAccessibilityService.instance?.injectText(text) == true) return
+
+        val now = SystemClock.uptimeMillis()
+        text.forEach { ch ->
+            val charEvents = kcm.getEvents(charArrayOf(ch))
+            if (charEvents != null) {
+                charEvents.forEach { targetView.dispatchKeyEvent(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                targetView.dispatchKeyEvent(KeyEvent(now, ch.toString(), KeyCharacterMap.VIRTUAL_KEYBOARD, 0))
             }
         }
     }
 
-    fun adjustVolume(action: String) {
+    fun adjustVolume(action: String, level: Int? = null) {
         when (action.uppercase()) {
             "UP" -> audioManager.adjustStreamVolume(
                 AudioManager.STREAM_MUSIC,
@@ -519,8 +583,31 @@ class TvCommandController(
                 AudioManager.ADJUST_TOGGLE_MUTE,
                 AudioManager.FLAG_SHOW_UI
             )
+            "SET" -> if (level != null) {
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val clamped = level.coerceIn(0, maxVol)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, clamped, AudioManager.FLAG_SHOW_UI)
+            }
         }
         refreshState()
+    }
+
+    suspend fun selectAudioTrack(index: Int): Boolean {
+        val ok = withContext(Dispatchers.Main) {
+            if (playerManager.currentSession.value == null) return@withContext false
+            playerManager.selectAudioTrackByListIndex(index)
+        }
+        if (ok) refreshState()
+        return ok
+    }
+
+    suspend fun selectSubtitleTrack(index: Int): Boolean {
+        val ok = withContext(Dispatchers.Main) {
+            if (playerManager.currentSession.value == null) return@withContext false
+            playerManager.selectSubtitleTrackByListIndex(index)
+        }
+        if (ok) refreshState()
+        return ok
     }
 
     fun seek(positionMs: Long?, deltaMs: Long?) {
@@ -713,10 +800,14 @@ class TvCommandController(
 
         val watchlistIds = preferences.watchlistIds
         val watchlist = allCached.filter { watchlistIds.contains(it.id) || watchlistIds.contains(it.jellyfinId) }.take(25)
+        val recentMovies = cached?.movies.orEmpty().take(18)
+        val recentSeries = cached?.series.orEmpty().take(18)
 
         return RemoteMediaHomeResponse(
             continueWatching = cwById.values.map { it.toRemoteMedia() },
-            watchlist = watchlist.map { it.toRemoteMedia() }
+            watchlist = watchlist.map { it.toRemoteMedia() },
+            recentMovies = recentMovies.map { it.toRemoteMedia() },
+            recentSeries = recentSeries.map { it.toRemoteMedia() }
         )
     }
 
@@ -734,8 +825,101 @@ class TvCommandController(
         return results.map { it.toRemoteMedia() }
     }
 
-    fun playMediaById(id: String): Boolean {
-        val item = mediaById.get(id) ?: return false
+    private suspend fun resolveMediaItem(id: String): MediaItem? {
+        mediaById.get(id)?.let { return it }
+        val cached = mediaCache.load(context) ?: return null
+        val all = cached.movies + cached.series
+        return all.firstOrNull { it.id == id || it.jellyfinId == id }?.also { mediaById.put(id, it) }
+    }
+
+    suspend fun getMediaDetails(id: String): RemoteMediaDetailsResponse? {
+        val item = resolveMediaItem(id) ?: return null
+        historyRepo.ensureLoaded(context)
+        val history = historyRepo.getAllEntries(context)
+        val cfg = preferences.jellyfinConfig
+
+        if (item.category == MediaCategory.SERIES) {
+            val details = if (cfg.isConfigured && cfg.accessToken.isNotBlank()) {
+                runCatching { jellyfinRepo.fetchSeriesDetails(cfg, item) }.getOrNull()
+            } else null
+            if (details != null) {
+                seriesDetailsById.put(item.id, details)
+            }
+            val seasons = details?.seasons.orEmpty()
+            val resumeTarget = resolveSeriesResumeTarget(seasons, history[item.id], history)
+            val remoteSeasons = seasons.map { season ->
+                RemoteSeasonGroup(
+                    seasonNumber = season.seasonNumber,
+                    name = season.name,
+                    episodes = season.episodes.map { ep ->
+                        val prog = resolveEpisodeProgress(ep, history)
+                        val savedPos = resolveEpisodeSavedPosition(ep, history)
+                        RemoteEpisodeItem(
+                            id = ep.id,
+                            seasonNumber = ep.seasonNumber,
+                            episodeNumber = ep.episodeNumber,
+                            title = ep.title,
+                            overview = ep.plot,
+                            duration = ep.duration,
+                            posterUrl = ep.posterUrl.ifBlank { item.backdropUrl.ifBlank { item.posterUrl } },
+                            progressPct = (prog * 100f).toInt().coerceIn(0, 100),
+                            savedPositionMs = savedPos,
+                            isWatched = prog >= 0.95f
+                        )
+                    }
+                )
+            }
+            return RemoteMediaDetailsResponse(
+                id = item.id,
+                title = item.title,
+                category = item.category.name,
+                year = item.year,
+                rating = item.rating,
+                duration = item.durationOrSeasons,
+                synopsis = item.synopsis,
+                posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
+                backdropUrl = item.backdropUrl.ifBlank { item.posterUrl },
+                seasons = remoteSeasons,
+                resumeEpisodeId = resumeTarget?.first?.id,
+                resumeSeasonNumber = resumeTarget?.first?.seasonNumber,
+                resumePositionMs = resumeTarget?.second ?: 0L
+            )
+        }
+
+        val movieDetails = if (cfg.isConfigured && cfg.accessToken.isNotBlank()) {
+            runCatching { jellyfinRepo.fetchMovieDetails(cfg, item) }.getOrNull()
+        } else null
+        val entry = history[item.id]
+        val savedPos = if (entry != null && entry.progressPercent < 0.95f && entry.positionMs > 15_000L) {
+            entry.positionMs
+        } else 0L
+        val progressPct = ((entry?.progressPercent ?: item.progressPercent) * 100f).toInt().coerceIn(0, 100)
+
+        return RemoteMediaDetailsResponse(
+            id = item.id,
+            title = item.title,
+            category = item.category.name,
+            year = item.year,
+            rating = item.rating,
+            duration = item.durationOrSeasons,
+            synopsis = item.synopsis,
+            posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
+            backdropUrl = item.backdropUrl.ifBlank { item.posterUrl },
+            savedPositionMs = savedPos,
+            progressPct = progressPct,
+            versions = movieDetails?.versions.orEmpty().map { v ->
+                RemoteMediaVersion(
+                    id = v.id,
+                    name = v.name,
+                    meta = listOf(v.resolution, v.videoCodec, v.audioCodec).filter { it.isNotBlank() }.joinToString(" • "),
+                    size = v.displaySize
+                )
+            },
+            selectedVersionId = movieDetails?.selectedVersionId?.ifBlank { null }
+        )
+    }
+
+    private fun wakeAndBringAppToForeground() {
         if (!runCatching { powerManager.isInteractive }.getOrDefault(true) || isDreamingState) {
             wakeDevice()
         }
@@ -745,10 +929,76 @@ class TvCommandController(
             }
             runCatching { context.startActivity(intent) }
         }
-        val emitted = _playMediaRequests.tryEmit(item)
-        if (!emitted || _playMediaRequests.subscriptionCount.value == 0) {
-            pendingPlayMedia.set(item)
+    }
+
+    private fun emitPlaybackRequest(req: RemotePlaybackRequest) {
+        wakeAndBringAppToForeground()
+        val emitted = _playbackRequests.tryEmit(req)
+        if (!emitted || _playbackRequests.subscriptionCount.value == 0) {
+            pendingPlaybackRequest.set(req)
         }
+    }
+
+    suspend fun playMedia(cmd: PlayMediaCommand): Boolean {
+        val item = resolveMediaItem(cmd.id) ?: return false
+        if (cmd.openDetails) {
+            emitPlaybackRequest(RemotePlaybackRequest.OpenDetails(item))
+            return true
+        }
+
+        if (item.category == MediaCategory.SERIES || !cmd.episodeId.isNullOrBlank()) {
+            val cfg = preferences.jellyfinConfig
+            val details = seriesDetailsById.get(item.id)
+                ?: if (cfg.isConfigured && cfg.accessToken.isNotBlank()) {
+                    runCatching { jellyfinRepo.fetchSeriesDetails(cfg, item) }.getOrNull()?.also {
+                        seriesDetailsById.put(item.id, it)
+                    }
+                } else null
+            val allEps = details?.seasons?.flatMap { it.episodes }.orEmpty()
+            if (allEps.isEmpty()) {
+                emitPlaybackRequest(RemotePlaybackRequest.OpenDetails(item))
+                return true
+            }
+            historyRepo.ensureLoaded(context)
+            val history = historyRepo.getAllEntries(context)
+            val targetEp = cmd.episodeId?.let { epId -> allEps.firstOrNull { it.id == epId } }
+                ?: resolveSeriesResumeTarget(details!!.seasons, history[item.id], history)?.first
+                ?: allEps.first()
+            val idx = allEps.indexOfFirst { it.id == targetEp.id }
+            val nextEp = if (idx != -1 && idx + 1 < allEps.size) allEps[idx + 1] else null
+            val startPos = cmd.startPositionMs?.coerceAtLeast(0L)
+                ?: resolveEpisodeSavedPosition(targetEp, history)
+            emitPlaybackRequest(
+                RemotePlaybackRequest.PlayEpisode(
+                    seriesItem = item,
+                    episode = targetEp,
+                    nextEpisode = nextEp,
+                    startPositionMs = startPos,
+                    versionId = cmd.versionId
+                )
+            )
+            return true
+        }
+
+        if (item.category == MediaCategory.MOVIE) {
+            val startPos = cmd.startPositionMs?.coerceAtLeast(0L) ?: run {
+                historyRepo.ensureLoaded(context)
+                val entry = historyRepo.getEntry(context, item.id)
+                if (entry != null && entry.progressPercent < 0.95f && entry.positionMs > 15_000L) {
+                    entry.positionMs
+                } else 0L
+            }
+            emitPlaybackRequest(
+                RemotePlaybackRequest.PlayMovie(
+                    item = item,
+                    versionId = cmd.versionId,
+                    startPositionMs = startPos
+                )
+            )
+            return true
+        }
+
+        emitPlaybackRequest(RemotePlaybackRequest.OpenDetails(item))
         return true
     }
 
@@ -908,6 +1158,8 @@ class TvCommandController(
     companion object {
         const val DEFAULT_PORT = 5400
         const val REMOTE_LOCATOR_PKG = "com.nvidia.remotelocator"
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
         private const val POSITION_JUMP_THRESHOLD_MS = 2_500L
         private const val PROGRESS_SYNC_INTERVAL_MS = 10_000L
         private const val NEXT_EPISODE_DEDUPE_MS = 3_000L

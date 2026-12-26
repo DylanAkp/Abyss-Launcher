@@ -41,6 +41,9 @@ class RemoteHttpServerRouteTest {
             assertEquals(401, status(port, "/api/state"))
             assertEquals(401, status(port, "/api/skip", method = "POST"))
             assertEquals(401, status(port, "/api/power", method = "POST"))
+            assertEquals(401, status(port, "/api/player/audio", method = "POST"))
+            assertEquals(401, status(port, "/api/player/subtitle", method = "POST"))
+            assertEquals(401, status(port, "/api/media/details/test-id"))
             assertEquals(200, status(port, "/index.html"))
         } finally {
             server.stop()

@@ -168,8 +168,22 @@ class RemoteHttpServer(
 
                         post("/volume") {
                             val body = call.receive<VolumeCommand>()
-                            controller.adjustVolume(body.action)
+                            controller.adjustVolume(body.action, body.level)
                             call.respond(HttpStatusCode.OK)
+                        }
+
+                        post("/player/audio") {
+                            val body = call.receive<SelectTrackCommand>()
+                            val ok = controller.selectAudioTrack(body.index)
+                            if (ok) call.respond(HttpStatusCode.OK)
+                            else call.respond(HttpStatusCode.NotFound)
+                        }
+
+                        post("/player/subtitle") {
+                            val body = call.receive<SelectTrackCommand>()
+                            val ok = controller.selectSubtitleTrack(body.index)
+                            if (ok) call.respond(HttpStatusCode.OK)
+                            else call.respond(HttpStatusCode.NotFound)
                         }
 
                         post("/seek") {
@@ -252,9 +266,16 @@ class RemoteHttpServer(
                             call.respond(HttpStatusCode.OK, controller.searchMedia(q))
                         }
 
+                        get("/media/details/{id}") {
+                            val id = call.parameters["id"].orEmpty()
+                            val details = controller.getMediaDetails(id)
+                            if (details != null) call.respond(HttpStatusCode.OK, details)
+                            else call.respond(HttpStatusCode.NotFound)
+                        }
+
                         post("/media/play") {
                             val body = call.receive<PlayMediaCommand>()
-                            val ok = controller.playMediaById(body.id)
+                            val ok = controller.playMedia(body)
                             if (ok) call.respond(HttpStatusCode.OK)
                             else call.respond(HttpStatusCode.NotFound)
                         }

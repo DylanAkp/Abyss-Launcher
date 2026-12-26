@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import dev.dylanakp.abysstvlauncher.data.LauncherPreferences
 import dev.dylanakp.abysstvlauncher.model.AppLanguage
 import dev.dylanakp.abysstvlauncher.remote.RemoteBridgeService
+import dev.dylanakp.abysstvlauncher.remote.RemotePlaybackRequest
 import dev.dylanakp.abysstvlauncher.remote.TvCommandController
 import dev.dylanakp.abysstvlauncher.theme.AbyssTVLauncherTheme
 import dev.dylanakp.abysstvlauncher.ui.LauncherViewModel
@@ -78,8 +79,27 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    remoteController.playMediaRequests.collect { item ->
-                        viewModel.onMediaItemClicked(this@MainActivity, item)
+                    remoteController.playbackRequests.collect { req ->
+                        when (req) {
+                            is RemotePlaybackRequest.OpenDetails ->
+                                viewModel.onMediaItemClicked(this@MainActivity, req.item)
+                            is RemotePlaybackRequest.PlayMovie ->
+                                viewModel.playMovie(
+                                    context = this@MainActivity,
+                                    item = req.item,
+                                    versionId = req.versionId,
+                                    startPositionMsOverride = req.startPositionMs
+                                )
+                            is RemotePlaybackRequest.PlayEpisode ->
+                                viewModel.playSeriesEpisode(
+                                    seriesItem = req.seriesItem,
+                                    episode = req.episode,
+                                    nextEpisode = req.nextEpisode,
+                                    startPositionMs = req.startPositionMs,
+                                    versionId = req.versionId,
+                                    directStart = true
+                                )
+                        }
                     }
                 }
                 launch {
@@ -153,17 +173,15 @@ class MainActivity : ComponentActivity() {
 
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK && event.action == android.view.KeyEvent.ACTION_UP) {
-            if (onBackPressedDispatcher.hasEnabledCallbacks()) {
-                onBackPressedDispatcher.onBackPressed()
-                return true
-            }
-        }
         val handled = super.dispatchKeyEvent(event)
-        if (!handled && event.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B && event.action == android.view.KeyEvent.ACTION_UP) {
-            if (onBackPressedDispatcher.hasEnabledCallbacks()) {
-                onBackPressedDispatcher.onBackPressed()
-                return true
+        if (!handled && !event.isCanceled && event.action == android.view.KeyEvent.ACTION_UP) {
+            if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_BUTTON_B
+            ) {
+                if (onBackPressedDispatcher.hasEnabledCallbacks()) {
+                    onBackPressedDispatcher.onBackPressed()
+                    return true
+                }
             }
         }
         return handled
