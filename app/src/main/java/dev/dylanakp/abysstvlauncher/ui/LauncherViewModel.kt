@@ -531,15 +531,32 @@ class LauncherViewModel(
 
     fun onMediaItemClicked(context: Context, item: MediaItem) {
         val state = _uiState.value
+        val isExternalCatalogItem = item.id.startsWith("seer_") || item.id.startsWith("tmdb_")
 
-        // 1. Series -> If available in Jellyfin, open Episode Picker. Otherwise open Details modal
-        if (item.category == MediaCategory.SERIES) {
-            val matchedSeries = state.series.firstOrNull {
-                it.id == item.id ||
-                    (item.jellyfinId.isNotBlank() && it.jellyfinId == item.jellyfinId) ||
-                    tmdbRepository.titlesMatchSafely(it.title, item.title)
+        // 1. Seer request -> resolve to matching Jellyfin series/movie if already available, otherwise show details
+        if (item.category == MediaCategory.SEER_REQUEST) {
+            val isTvRequest = item.id.startsWith("seer_req_tv_")
+            val matchedSeries = if (isTvRequest) TmdbRepository.findMatchingLibraryItem(item, state.series) else null
+            if (matchedSeries != null) {
+                openSeriesEpisodePicker(matchedSeries)
+                return
             }
-            val target = matchedSeries ?: if (state.jellyfinConfig.isConfigured && (item.jellyfinId.isNotBlank() || item.id.isNotBlank())) {
+            val matchedMovie = if (!isTvRequest) TmdbRepository.findMatchingLibraryItem(item, state.movies) else null
+            if (matchedMovie != null) {
+                openMovieDetails(matchedMovie)
+                return
+            }
+            openMediaDetails(item)
+            return
+        }
+
+        // 2. Series -> If available in Jellyfin, open Episode Picker. Otherwise open Details modal
+        if (item.category == MediaCategory.SERIES) {
+            val matchedSeries = TmdbRepository.findMatchingLibraryItem(item, state.series)
+            val target = matchedSeries ?: if (
+                state.jellyfinConfig.isConfigured &&
+                (item.jellyfinId.isNotBlank() || (!isExternalCatalogItem && item.id.isNotBlank()))
+            ) {
                 item.copy(jellyfinId = item.jellyfinId.ifBlank { item.id })
             } else null
 
@@ -552,22 +569,24 @@ class LauncherViewModel(
             }
         }
 
-        // 2. Playable Movie
+        // 3. Playable Movie -> If available in Jellyfin, open Movie Detail Screen. Otherwise open Details modal
         var playableMovieItem = item
         if (playableMovieItem.streamUrl.isBlank()) {
-            val matched = state.movies.firstOrNull {
-                it.id == item.id ||
-                    (item.jellyfinId.isNotBlank() && it.jellyfinId == item.jellyfinId) ||
-                    tmdbRepository.titlesMatchSafely(it.title, item.title)
-            }
+            val matched = TmdbRepository.findMatchingLibraryItem(item, state.movies)
             if (matched != null && matched.streamUrl.isNotBlank()) {
                 playableMovieItem = matched
-            } else if (state.jellyfinConfig.isConfigured && (item.jellyfinId.isNotBlank() || item.id.isNotBlank())) {
+            } else if (
+                state.jellyfinConfig.isConfigured &&
+                (item.jellyfinId.isNotBlank() || (!isExternalCatalogItem && item.id.isNotBlank()))
+            ) {
                 val jfId = item.jellyfinId.ifBlank { item.id }
                 playableMovieItem = item.copy(
                     jellyfinId = jfId,
                     streamUrl = jellyfinRepository.getStreamUrl(state.jellyfinConfig, jfId)
                 )
+            } else {
+                openMediaDetails(item)
+                return
             }
         }
 
@@ -664,6 +683,7 @@ class LauncherViewModel(
                 if (active.streamUrl != session.streamUrl) return@update state
                 state.copy(activePlayerSession = active.copy(skipSegments = segments))
             }
+            playerManager.updateSkipSegments(session.streamUrl, segments)
         }
     }
 
@@ -1054,7 +1074,8 @@ class LauncherViewModel(
 
     fun openMediaDetails(item: MediaItem) {
         val config = _uiState.value.jellyfinConfig
-        val jfId = item.jellyfinId.ifBlank { item.id }
+        val isExternalCatalogItem = item.id.startsWith("seer_") || item.id.startsWith("tmdb_")
+        val jfId = item.jellyfinId.ifBlank { if (isExternalCatalogItem) "" else item.id }
         val resolved = if (item.streamUrl.isBlank() && config.isConfigured && jfId.isNotBlank()) {
             item.copy(jellyfinId = jfId, streamUrl = jellyfinRepository.getStreamUrl(config, jfId))
         } else {
