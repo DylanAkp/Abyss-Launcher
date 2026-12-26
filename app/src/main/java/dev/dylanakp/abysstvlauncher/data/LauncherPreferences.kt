@@ -369,12 +369,15 @@ class LauncherPreferences(private val context: Context) {
 
     var remotePairedTokens: Set<String>
         get() = read { prefs ->
-            prefs[KEY_REMOTE_TOKENS].orEmpty().map { token ->
+            prefs[KEY_REMOTE_TOKENS].orEmpty().mapNotNull { token ->
                 readSecret(token) { migrated ->
-                    mutate { p ->
-                        p[KEY_REMOTE_TOKENS] = p[KEY_REMOTE_TOKENS].orEmpty() - token + migrated
+                    val encrypted = encryptForStorage(migrated)
+                    if (encrypted.isNotBlank()) {
+                        mutate { p ->
+                            p[KEY_REMOTE_TOKENS] = p[KEY_REMOTE_TOKENS].orEmpty() - token + encrypted
+                        }
                     }
-                }
+                }.ifBlank { null }
             }.toSet()
         }
         set(value) = mutate { prefs ->

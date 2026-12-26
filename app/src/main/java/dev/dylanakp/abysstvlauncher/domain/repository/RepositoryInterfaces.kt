@@ -1,6 +1,7 @@
 package dev.dylanakp.abysstvlauncher.domain.repository
 
 import android.content.Context
+import dev.dylanakp.abysstvlauncher.data.SeerSeasonInfo
 import dev.dylanakp.abysstvlauncher.data.WeatherInfo
 import dev.dylanakp.abysstvlauncher.model.JellyfinConfig
 import dev.dylanakp.abysstvlauncher.model.MediaItem
@@ -49,7 +50,13 @@ interface SeerRepository {
     suspend fun fetchUpcomingMovies(config: SeerConfig): List<MediaItem>
     suspend fun fetchRequests(config: SeerConfig): List<MediaItem>
     suspend fun search(config: SeerConfig, query: String): List<MediaItem>
-    suspend fun requestMedia(config: SeerConfig, tmdbId: Int, isTv: Boolean): Result<String>
+    suspend fun fetchTvSeasons(config: SeerConfig, tmdbId: Int): List<SeerSeasonInfo>
+    suspend fun requestMedia(
+        config: SeerConfig,
+        tmdbId: Int,
+        isTv: Boolean,
+        seasons: List<Int>? = null
+    ): Result<String>
 }
 
 interface TmdbRepository {
@@ -78,6 +85,14 @@ interface WeatherRepository {
 interface MediaLibraryCache {
     suspend fun clear(context: Context? = null)
     suspend fun save(context: Context? = null, library: SyncedLibrary)
+    suspend fun saveJellyfinLibrary(movies: List<MediaItem>, series: List<MediaItem>)
+    suspend fun saveSeerCatalog(
+        trending: List<MediaItem>,
+        popularMovies: List<MediaItem>,
+        popularTv: List<MediaItem>,
+        requests: List<MediaItem>
+    )
+    suspend fun saveTmdbTrending(items: List<MediaItem>)
     suspend fun load(context: Context? = null): SyncedLibrary?
 }
 
@@ -104,4 +119,5 @@ interface PlaybackHistoryRepository {
         category: String = ""
     )
     suspend fun clearEntry(context: Context, itemId: String)
+    suspend fun clearSeriesEntries(context: Context, seriesId: String)
 }

@@ -18,12 +18,21 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.URLEncoder
+
+class SeerFetchException(
+    val httpCode: Int?,
+    message: String,
+    cause: Throwable? = null
+) : IOException(message, cause)
 
 @Serializable
 private data class SeerLoginRequest(
@@ -32,10 +41,48 @@ private data class SeerLoginRequest(
 )
 
 @Serializable
+data class SeerSeasonInfo(
+    val seasonNumber: Int,
+    val name: String = "",
+    val episodeCount: Int = 0,
+    val status: SeerMediaStatus = SeerMediaStatus.UNKNOWN
+) {
+    val isRequestable: Boolean
+        get() = status == SeerMediaStatus.UNKNOWN
+}
+
+@Serializable
+private data class SeerTvDetailsDto(
+    val id: Int = 0,
+    val name: String = "",
+    val seasons: List<SeerTvSeasonDto> = emptyList(),
+    val mediaInfo: SeerTvMediaInfoDto? = null
+)
+
+@Serializable
+private data class SeerTvSeasonDto(
+    val seasonNumber: Int = 0,
+    val name: String = "",
+    val episodeCount: Int = 0
+)
+
+@Serializable
+private data class SeerTvMediaInfoDto(
+    val status: Int = 1,
+    val seasons: List<SeerTvSeasonStatusDto> = emptyList()
+)
+
+@Serializable
+private data class SeerTvSeasonStatusDto(
+    val seasonNumber: Int = 0,
+    val status: Int = 1
+)
+
+@Serializable
 private data class SeerRequestPayload(
     val mediaType: String,
     val mediaId: Int,
-    val seasons: String? = null
+    val seasons: JsonElement? = null
 )
 
 @Serializable
@@ -160,36 +207,54 @@ class SeerRepository(
 
     override fun clearCache() = synchronized(metadataCache) { metadataCache.clear() }
 
-    private fun cleanUrl(raw: String): String =
-        raw.trim().trimEnd('/')
+    internal fun cleanUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "http://$trimmed"
+        }
+    }
 
     private fun currentLang(): String =
         java.util.Locale.getDefault().language.ifEmpty { "en" }
 
-    private fun httpGet(urlStr: String, apiKey: String): String? {
+    private fun httpGetOrThrow(urlStr: String, apiKey: String): String {
+        val reqBuilder = Request.Builder()
+            .url(urlStr)
+            .header("User-Agent", "AbyssLauncher/2.0")
+            .header("Accept", "application/json")
+
+        SeerCredential.from(apiKey)?.applyTo(reqBuilder)
+
         return try {
-            val reqBuilder = Request.Builder()
-                .url(urlStr)
-                .header("User-Agent", "AbyssLauncher/2.0")
-                .header("Accept", "application/json")
-
-            SeerCredential.from(apiKey)?.applyTo(reqBuilder)
-
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w("AbyssSeer", "HTTP ${resp.code} on $urlStr")
-                    return null
+                    throw SeerFetchException(resp.code, "HTTP ${resp.code} on $urlStr")
                 }
-                resp.body?.string()
+                resp.body?.string() ?: throw SeerFetchException(resp.code, "Empty response body on $urlStr")
             }
+        } catch (e: SeerFetchException) {
+            throw e
         } catch (e: IOException) {
             Log.w("AbyssSeer", "Network error in httpGet $urlStr", e)
-            null
+            throw SeerFetchException(null, e.message ?: "Network error", e)
         } catch (e: IllegalArgumentException) {
             Log.w("AbyssSeer", "Invalid URL in httpGet $urlStr", e)
-            null
+            throw SeerFetchException(null, e.message ?: "Invalid URL", e)
         }
     }
+
+    private fun httpGet(urlStr: String, apiKey: String): String? =
+        try {
+            httpGetOrThrow(urlStr, apiKey)
+        } catch (_: SeerFetchException) {
+            null
+        }
 
     private fun httpPost(urlStr: String, apiKey: String, bodyJson: String): Pair<Int, String> {
         return try {
@@ -299,26 +364,53 @@ class SeerRepository(
         }
     }
 
-    override suspend fun fetchTrending(config: SeerConfig): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchTrendingResult(config: SeerConfig): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
-        if (!config.isConfigured) return@withContext emptyList()
-        val raw = httpGet("$server/api/v1/discover/trending?language=${currentLang()}", config.apiKey) ?: return@withContext emptyList()
-        parseSeerResults(raw)
+        if (!config.isConfigured || server.isBlank()) return@withContext Result.success(emptyList())
+        try {
+            val raw = httpGetOrThrow("$server/api/v1/discover/trending?language=${currentLang()}", config.apiKey)
+            Result.success(parseSeerResults(raw))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
-    override suspend fun fetchDiscoverMovies(config: SeerConfig): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchDiscoverMoviesResult(config: SeerConfig): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
-        if (!config.isConfigured) return@withContext emptyList()
-        val raw = httpGet("$server/api/v1/discover/movies?language=${currentLang()}", config.apiKey) ?: return@withContext emptyList()
-        parseSeerResults(raw, forcedCategory = MediaCategory.MOVIE)
+        if (!config.isConfigured || server.isBlank()) return@withContext Result.success(emptyList())
+        try {
+            val raw = httpGetOrThrow("$server/api/v1/discover/movies?language=${currentLang()}", config.apiKey)
+            Result.success(parseSeerResults(raw, forcedCategory = MediaCategory.MOVIE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
-    override suspend fun fetchDiscoverTv(config: SeerConfig): List<MediaItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchDiscoverTvResult(config: SeerConfig): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
-        if (!config.isConfigured) return@withContext emptyList()
-        val raw = httpGet("$server/api/v1/discover/tv?language=${currentLang()}", config.apiKey) ?: return@withContext emptyList()
-        parseSeerResults(raw, forcedCategory = MediaCategory.SERIES)
+        if (!config.isConfigured || server.isBlank()) return@withContext Result.success(emptyList())
+        try {
+            val raw = httpGetOrThrow("$server/api/v1/discover/tv?language=${currentLang()}", config.apiKey)
+            Result.success(parseSeerResults(raw, forcedCategory = MediaCategory.SERIES))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
+
+    override suspend fun fetchTrending(config: SeerConfig): List<MediaItem> =
+        fetchTrendingResult(config).getOrDefault(emptyList())
+
+    override suspend fun fetchDiscoverMovies(config: SeerConfig): List<MediaItem> =
+        fetchDiscoverMoviesResult(config).getOrDefault(emptyList())
+
+    override suspend fun fetchDiscoverTv(config: SeerConfig): List<MediaItem> =
+        fetchDiscoverTvResult(config).getOrDefault(emptyList())
 
     override suspend fun fetchUpcomingMovies(config: SeerConfig): List<MediaItem> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
@@ -374,11 +466,19 @@ class SeerRepository(
         }
     }
 
-    override suspend fun fetchRequests(config: SeerConfig): List<MediaItem> = withContext(Dispatchers.IO) {
+    override suspend fun fetchRequests(config: SeerConfig): List<MediaItem> =
+        fetchRequestsResult(config).getOrDefault(emptyList())
+
+    suspend fun fetchRequestsResult(config: SeerConfig): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
-        if (!config.isConfigured) return@withContext emptyList()
-        val raw = httpGet("$server/api/v1/request?take=25&skip=0&filter=all&sort=added", config.apiKey)
-            ?: return@withContext emptyList()
+        if (!config.isConfigured || server.isBlank()) return@withContext Result.success(emptyList())
+        val raw = try {
+            httpGetOrThrow("$server/api/v1/request?take=25&skip=0&filter=all&sort=added", config.apiKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
 
         val results = mutableListOf<MediaItem>()
         try {
@@ -488,9 +588,13 @@ class SeerRepository(
             throw e
         } catch (e: SerializationException) {
             Log.w("AbyssSeer", "Failed to parse Seer requests", e)
+            return@withContext Result.failure(e)
         }
-        results
+        Result.success(dedupeSeerRequests(results))
     }
+
+    internal fun dedupeSeerRequests(items: List<MediaItem>): List<MediaItem> =
+        items.distinctBy { it.id }
 
     override suspend fun search(config: SeerConfig, query: String): List<MediaItem> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
@@ -500,18 +604,68 @@ class SeerRepository(
         parseSeerResults(raw)
     }
 
-    override suspend fun requestMedia(config: SeerConfig, tmdbId: Int, isTv: Boolean): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun fetchTvSeasons(config: SeerConfig, tmdbId: Int): List<SeerSeasonInfo> = withContext(Dispatchers.IO) {
+        val server = cleanUrl(config.serverUrl)
+        if (!config.isConfigured || server.isBlank() || tmdbId <= 0) return@withContext emptyList()
+        val raw = httpGet("$server/api/v1/tv/$tmdbId?language=${currentLang()}", config.apiKey)
+            ?: return@withContext emptyList()
+        parseTvSeasons(raw)
+    }
+
+    internal fun parseTvSeasons(rawJson: String): List<SeerSeasonInfo> {
+        return try {
+            val dto = json.decodeFromString<SeerTvDetailsDto>(rawJson)
+            val statusBySeason = dto.mediaInfo?.seasons
+                ?.associate { it.seasonNumber to SeerMediaStatus.fromCode(it.status) }
+                .orEmpty()
+            dto.seasons
+                .filter { it.seasonNumber > 0 }
+                .sortedBy { it.seasonNumber }
+                .map { season ->
+                    SeerSeasonInfo(
+                        seasonNumber = season.seasonNumber,
+                        name = season.name,
+                        episodeCount = season.episodeCount,
+                        status = statusBySeason[season.seasonNumber] ?: SeerMediaStatus.UNKNOWN
+                    )
+                }
+        } catch (e: SerializationException) {
+            Log.w("AbyssSeer", "Failed to parse Seer TV seasons", e)
+            emptyList()
+        }
+    }
+
+    internal fun buildRequestPayloadJson(tmdbId: Int, isTv: Boolean, seasons: List<Int>? = null): String {
+        val seasonsElement: JsonElement? = if (!isTv) {
+            null
+        } else {
+            val cleanSeasons = seasons?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
+            if (cleanSeasons.isEmpty()) {
+                JsonPrimitive("all")
+            } else {
+                JsonArray(cleanSeasons.map { JsonPrimitive(it) })
+            }
+        }
+        val payload = SeerRequestPayload(
+            mediaType = if (isTv) "tv" else "movie",
+            mediaId = tmdbId,
+            seasons = seasonsElement
+        )
+        return json.encodeToString(payload)
+    }
+
+    override suspend fun requestMedia(
+        config: SeerConfig,
+        tmdbId: Int,
+        isTv: Boolean,
+        seasons: List<Int>?
+    ): Result<String> = withContext(Dispatchers.IO) {
         val server = cleanUrl(config.serverUrl)
         if (!config.isConfigured) return@withContext Result.failure(Exception("Seer is not configured"))
 
         try {
             val endpoint = "$server/api/v1/request"
-            val payload = SeerRequestPayload(
-                mediaType = if (isTv) "tv" else "movie",
-                mediaId = tmdbId,
-                seasons = if (isTv) "all" else null
-            )
-            val body = json.encodeToString(payload)
+            val body = buildRequestPayloadJson(tmdbId, isTv, seasons)
 
             val (code, text) = httpPost(endpoint, config.apiKey, body)
             if (code in 200..299) {
@@ -527,7 +681,7 @@ class SeerRepository(
         }
     }
 
-    private fun parseSeerResults(
+    internal fun parseSeerResults(
         rawJson: String,
         forcedCategory: MediaCategory? = null
     ): List<MediaItem> {
@@ -538,6 +692,13 @@ class SeerRepository(
             for (obj in root.results) {
                 val tmdbId = obj.id
                 if (tmdbId <= 0) continue
+
+                if (forcedCategory == null && obj.mediaType.isNotBlank() &&
+                    !obj.mediaType.equals("tv", ignoreCase = true) &&
+                    !obj.mediaType.equals("movie", ignoreCase = true)
+                ) {
+                    continue
+                }
 
                 val isTv = if (forcedCategory != null) {
                     forcedCategory == MediaCategory.SERIES
@@ -602,6 +763,6 @@ class SeerRepository(
         } catch (e: SerializationException) {
             Log.w("AbyssSeer", "Failed to parse Seer discover results", e)
         }
-        return list
+        return list.distinctBy { it.id }
     }
 }

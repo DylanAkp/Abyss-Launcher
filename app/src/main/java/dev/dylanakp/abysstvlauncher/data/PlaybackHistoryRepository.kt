@@ -177,8 +177,19 @@ class PlaybackHistoryRepository(
     override suspend fun clearEntry(context: Context, itemId: String) {
         awaitLoaded(context)
         cache.remove(itemId)
-        scope.launch {
+        withContext(Dispatchers.IO) {
             database.playbackHistoryDao().delete(itemId)
+        }
+    }
+
+    override suspend fun clearSeriesEntries(context: Context, seriesId: String) {
+        awaitLoaded(context)
+        val keysToRemove = cache.entries
+            .filter { (key, entry) -> key == seriesId || entry.seriesId == seriesId }
+            .map { it.key }
+        keysToRemove.forEach { cache.remove(it) }
+        withContext(Dispatchers.IO) {
+            database.playbackHistoryDao().deleteSeriesEntries(seriesId)
         }
     }
 

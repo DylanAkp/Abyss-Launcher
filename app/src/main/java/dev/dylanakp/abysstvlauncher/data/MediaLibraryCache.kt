@@ -29,6 +29,9 @@ class MediaLibraryCache(
         }
     }
 
+    private fun mapEntities(items: List<MediaItem>, section: String): List<MediaItemEntity> =
+        items.mapIndexed { idx, item -> MediaItemEntity.fromDomain(item, section, idx) }
+
     override suspend fun save(context: Context?, library: SyncedLibrary) = withContext(Dispatchers.IO) {
         if (library.movies.isEmpty() && library.series.isEmpty() && library.tmdbTrending.isEmpty() &&
             library.seerTrending.isEmpty() && library.seerPopularMovies.isEmpty() &&
@@ -38,10 +41,6 @@ class MediaLibraryCache(
         }
 
         val dao = database.mediaLibraryDao()
-
-        fun mapEntities(items: List<MediaItem>, section: String): List<MediaItemEntity> =
-            items.mapIndexed { idx, item -> MediaItemEntity.fromDomain(item, section, idx) }
-
         database.withTransaction {
             dao.replaceSection("movies", mapEntities(library.movies, "movies"))
             dao.replaceSection("series", mapEntities(library.series, "series"))
@@ -50,6 +49,36 @@ class MediaLibraryCache(
             dao.replaceSection("seerPopularMovies", mapEntities(library.seerPopularMovies, "seerPopularMovies"))
             dao.replaceSection("seerPopularTv", mapEntities(library.seerPopularTv, "seerPopularTv"))
             dao.replaceSection("seerRequests", mapEntities(library.seerRequests, "seerRequests"))
+        }
+    }
+
+    override suspend fun saveJellyfinLibrary(movies: List<MediaItem>, series: List<MediaItem>) = withContext(Dispatchers.IO) {
+        val dao = database.mediaLibraryDao()
+        database.withTransaction {
+            dao.replaceSection("movies", mapEntities(movies, "movies"))
+            dao.replaceSection("series", mapEntities(series, "series"))
+        }
+    }
+
+    override suspend fun saveSeerCatalog(
+        trending: List<MediaItem>,
+        popularMovies: List<MediaItem>,
+        popularTv: List<MediaItem>,
+        requests: List<MediaItem>
+    ) = withContext(Dispatchers.IO) {
+        val dao = database.mediaLibraryDao()
+        database.withTransaction {
+            dao.replaceSection("seerTrending", mapEntities(trending, "seerTrending"))
+            dao.replaceSection("seerPopularMovies", mapEntities(popularMovies, "seerPopularMovies"))
+            dao.replaceSection("seerPopularTv", mapEntities(popularTv, "seerPopularTv"))
+            dao.replaceSection("seerRequests", mapEntities(requests, "seerRequests"))
+        }
+    }
+
+    override suspend fun saveTmdbTrending(items: List<MediaItem>) = withContext(Dispatchers.IO) {
+        val dao = database.mediaLibraryDao()
+        database.withTransaction {
+            dao.replaceSection("tmdbTrending", mapEntities(items, "tmdbTrending"))
         }
     }
 

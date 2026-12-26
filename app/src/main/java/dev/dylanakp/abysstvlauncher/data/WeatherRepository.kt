@@ -41,7 +41,7 @@ data class WeatherInfo(
             1, 2 -> if (isDay) WeatherIconType.PARTLY_CLOUDY_DAY else WeatherIconType.PARTLY_CLOUDY_NIGHT
             3 -> WeatherIconType.CLOUDY
             45, 48 -> WeatherIconType.FOG
-            51, 53, 55, 61, 63, 65, 80, 81, 82 -> WeatherIconType.RAIN
+            51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> WeatherIconType.RAIN
             71, 73, 75, 77, 85, 86 -> WeatherIconType.SNOW
             95, 96, 99 -> WeatherIconType.THUNDERSTORM
             else -> if (isDay) WeatherIconType.SUNNY else WeatherIconType.CLEAR_NIGHT
@@ -106,14 +106,15 @@ class WeatherRepository(
     }
 
     override suspend fun getWeather(cityName: String): WeatherInfo? = withContext(Dispatchers.IO) {
+        val cacheKey = cityName.trim().ifBlank { "Paris" }
         cacheMutex.withLock {
             val now = System.currentTimeMillis()
-            if (cachedInfo != null && cachedCity.equals(cityName, ignoreCase = true) && (now - lastFetchTime < 30 * 60 * 1000L)) {
+            if (cachedInfo != null && cachedCity.equals(cacheKey, ignoreCase = true) && (now - lastFetchTime < 30 * 60 * 1000L)) {
                 return@withContext cachedInfo
             }
 
             val fresh = try {
-                fetchWeather(cityName)
+                fetchWeather(cacheKey)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -123,12 +124,12 @@ class WeatherRepository(
 
             if (fresh != null) {
                 cachedInfo = fresh
-                cachedCity = fresh.cityName
+                cachedCity = cacheKey
                 lastFetchTime = System.currentTimeMillis()
                 return@withContext fresh
             }
 
-            if (cachedCity.equals(cityName, ignoreCase = true)) cachedInfo else null
+            if (cachedCity.equals(cacheKey, ignoreCase = true)) cachedInfo else null
         }
     }
 
@@ -174,8 +175,8 @@ class WeatherRepository(
         1, 2 -> "🌤️"
         3 -> "☁️"
         45, 48 -> "🌫️"
-        51, 53, 55 -> "🌦️"
-        61, 63, 65 -> "🌧️"
+        51, 53, 55, 56, 57 -> "🌦️"
+        61, 63, 65, 66, 67 -> "🌧️"
         71, 73, 75 -> "🌨️"
         77 -> "❄️"
         80, 81, 82 -> "🌧️"

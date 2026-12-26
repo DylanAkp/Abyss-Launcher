@@ -303,6 +303,9 @@ data class SeerConfig(
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank()
+
+    val isConnected: Boolean
+        get() = serverUrl.isNotBlank() && apiKey.isNotBlank()
 }
 
 @Immutable

@@ -232,7 +232,7 @@ class TmdbRepository(
         parseTmdbResults(raw, forcedCategory = MediaCategory.SERIES)
     }
 
-    private class PoolIndex(pool: List<MediaItem>) {
+    internal class PoolIndex(pool: List<MediaItem>) {
         val byTmdbId = HashMap<Int, MediaItem>(pool.size)
         val byCleanTitle = HashMap<String, MutableList<MediaItem>>(pool.size)
         val byCompactTitle = HashMap<String, MutableList<MediaItem>>(pool.size)

@@ -27,6 +27,9 @@ interface PlaybackHistoryDao {
     @Query("DELETE FROM playback_history WHERE itemId = :itemId")
     suspend fun delete(itemId: String)
 
+    @Query("DELETE FROM playback_history WHERE itemId = :seriesId OR seriesId = :seriesId")
+    suspend fun deleteSeriesEntries(seriesId: String)
+
     @Query("DELETE FROM playback_history")
     suspend fun clear()
 }

@@ -83,22 +83,23 @@ class SkipSegmentRepository(
             }
         }
 
+        val isEpisode = seriesId.isNotBlank() && seriesId != cleanItemId
+        val seriesMeta = if (isEpisode && config.isConfigured && tmdbId == null) {
+            fetchJellyfinItemMeta(config, seriesId)
+        } else null
+
         val itemMeta = if (config.isConfigured && cleanItemId.isNotBlank()) {
             fetchJellyfinItemMeta(config, cleanItemId)
         } else null
 
-        var resolvedTmdbId = tmdbId ?: itemMeta?.providerIds?.get("Tmdb")?.toIntOrNull()
-        var resolvedImdbId = itemMeta?.providerIds?.get("Imdb")?.takeIf { it.isNotBlank() }
-        var resolvedTvdbId = itemMeta?.providerIds?.get("Tvdb")?.toIntOrNull()
-
-        if (resolvedTmdbId == null && resolvedImdbId == null && resolvedTvdbId == null &&
-            config.isConfigured && seriesId.isNotBlank() && seriesId != cleanItemId
-        ) {
-            val seriesMeta = fetchJellyfinItemMeta(config, seriesId)
-            resolvedTmdbId = seriesMeta?.providerIds?.get("Tmdb")?.toIntOrNull()
-            resolvedImdbId = seriesMeta?.providerIds?.get("Imdb")?.takeIf { it.isNotBlank() }
-            resolvedTvdbId = seriesMeta?.providerIds?.get("Tvdb")?.toIntOrNull()
+        val providerSource = if (isEpisode) {
+            seriesMeta?.providerIds ?: itemMeta?.providerIds
+        } else {
+            itemMeta?.providerIds
         }
+        val resolvedTmdbId = tmdbId ?: providerSource?.get("Tmdb")?.toIntOrNull()
+        val resolvedImdbId = providerSource?.get("Imdb")?.takeIf { it.isNotBlank() }
+        val resolvedTvdbId = providerSource?.get("Tvdb")?.toIntOrNull()
 
         val introDbSegments = fetchFromTheIntroDb(
             tmdbId = resolvedTmdbId,
@@ -117,7 +118,7 @@ class SkipSegmentRepository(
     }
 
     private fun fetchJellyfinMediaSegments(config: JellyfinConfig, itemId: String): List<SkipSegment> {
-        val server = config.serverUrl.trimEnd('/')
+        val server = JellyfinRepository.cleanUrl(config.serverUrl)
         if (server.isBlank()) return emptyList()
         val resp = getJson<JfMediaSegmentsResponse>("$server/MediaSegments/$itemId", config.accessToken)
             ?: return emptyList()
@@ -136,7 +137,7 @@ class SkipSegmentRepository(
     }
 
     private fun fetchJellyfinItemMeta(config: JellyfinConfig, itemId: String): JfSegmentItemMetaDto? {
-        val server = config.serverUrl.trimEnd('/')
+        val server = JellyfinRepository.cleanUrl(config.serverUrl)
         if (server.isBlank() || config.userId.isBlank()) return null
         val url = "$server/Users/${config.userId}/Items/$itemId?fields=Chapters,ProviderIds"
         return getJson(url, config.accessToken)
@@ -207,9 +208,9 @@ class SkipSegmentRepository(
     }
 
     companion object {
-        private val INTRO_REGEX = Regex("""\b(intro|opening|theme\s*song|op)\b""", RegexOption.IGNORE_CASE)
+        private val INTRO_REGEX = Regex("""\b(intro|opening|theme\s*song)\b""", RegexOption.IGNORE_CASE)
         private val RECAP_REGEX = Regex("""\b(recap|previously)\b""", RegexOption.IGNORE_CASE)
-        private val CREDITS_REGEX = Regex("""\b(credits|outro|ending|end\s*credits|ed)\b""", RegexOption.IGNORE_CASE)
+        private val CREDITS_REGEX = Regex("""\b(credits|outro|ending|end\s*credits)\b""", RegexOption.IGNORE_CASE)
         private val PREVIEW_REGEX = Regex("""\b(preview|next\s*episode|teaser)\b""", RegexOption.IGNORE_CASE)
 
         internal fun parseTheIntroDbResponse(resp: TheIntroDbResponse): List<SkipSegment> {
