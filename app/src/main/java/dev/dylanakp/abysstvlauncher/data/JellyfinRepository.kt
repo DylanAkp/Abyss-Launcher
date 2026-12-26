@@ -885,7 +885,7 @@ class JellyfinRepository(
         val server = cleanUrl(config.serverUrl)
         val userId = config.userId
         val token = config.accessToken
-        val seriesId = seriesItem.id
+        val seriesId = seriesItem.jellyfinId.ifBlank { seriesItem.id }
 
         fun buildEpisode(eObj: JellyfinItemDto, seasonNum: Int, fallbackIndex: Int): SeriesEpisode {
             val epId = eObj.id

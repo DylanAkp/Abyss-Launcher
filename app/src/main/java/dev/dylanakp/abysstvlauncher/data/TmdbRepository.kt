@@ -161,6 +161,7 @@ class TmdbRepository(
         }
 
         fun metadataAgrees(a: MediaItem, b: MediaItem): Boolean {
+            if (a.tmdbId != null && b.tmdbId != null && a.tmdbId != b.tmdbId) return false
             val aYear = a.year.take(4).toIntOrNull()
             val bYear = b.year.take(4).toIntOrNull()
             if (aYear != null && bYear != null && aYear != bYear) return false
@@ -168,6 +169,42 @@ class TmdbRepository(
             val bRating = b.rating.toFloatOrNull()
             if (aRating != null && bRating != null && abs(aRating - bRating) > 1.0f) return false
             return true
+        }
+
+        fun findMatchingLibraryItem(item: MediaItem, library: List<MediaItem>): MediaItem? {
+            if (library.isEmpty()) return null
+
+            // 1. Exact ID match always wins
+            if (item.id.isNotBlank()) {
+                library.firstOrNull { it.id == item.id }?.let { return it }
+            }
+
+            // 2. Exact Jellyfin ID match
+            if (item.jellyfinId.isNotBlank()) {
+                library.firstOrNull { it.jellyfinId == item.jellyfinId || it.id == item.jellyfinId }
+                    ?.let { return it }
+                // Item already carries an authoritative Jellyfin ID; never remap it by fuzzy title
+                return null
+            }
+
+            // 3. Exact TMDB ID match
+            if (item.tmdbId != null) {
+                library.firstOrNull { it.tmdbId == item.tmdbId }?.let { return it }
+            }
+
+            // 4. Title fallback only for external (non-Jellyfin) catalog items, requiring metadata agreement
+            val clean = cleanTitleForMatching(item.title)
+            if (clean.isBlank()) return null
+            val compact = clean.replace(" ", "")
+
+            library.firstOrNull { cand ->
+                val candClean = cleanTitleForMatching(cand.title)
+                (candClean == clean || candClean.replace(" ", "") == compact) && metadataAgrees(item, cand)
+            }?.let { return it }
+
+            return library.firstOrNull { cand ->
+                titlesMatchSafely(cand.title, item.title) && metadataAgrees(item, cand)
+            }
         }
     }
 
@@ -197,8 +234,8 @@ class TmdbRepository(
 
     private class PoolIndex(pool: List<MediaItem>) {
         val byTmdbId = HashMap<Int, MediaItem>(pool.size)
-        val byCleanTitle = HashMap<String, MediaItem>(pool.size)
-        val byCompactTitle = HashMap<String, MediaItem>(pool.size)
+        val byCleanTitle = HashMap<String, MutableList<MediaItem>>(pool.size)
+        val byCompactTitle = HashMap<String, MutableList<MediaItem>>(pool.size)
         val cleanEntries = ArrayList<Pair<String, MediaItem>>(pool.size)
 
         init {
@@ -206,25 +243,31 @@ class TmdbRepository(
                 jf.tmdbId?.let { byTmdbId.putIfAbsent(it, jf) }
                 val clean = TmdbRepository.cleanTitleForMatching(jf.title)
                 if (clean.isNotBlank()) {
-                    byCleanTitle.putIfAbsent(clean, jf)
-                    byCompactTitle.putIfAbsent(clean.replace(" ", ""), jf)
+                    byCleanTitle.getOrPut(clean) { mutableListOf() }.add(jf)
+                    byCompactTitle.getOrPut(clean.replace(" ", "")) { mutableListOf() }.add(jf)
                     cleanEntries.add(clean to jf)
                 }
             }
         }
 
         fun findMatch(item: MediaItem): MediaItem? {
-            val candidates = LinkedHashSet<MediaItem>()
-            item.tmdbId?.let { byTmdbId[it]?.let(candidates::add) }
+            // Exact TMDB ID is authoritative regardless of rating variance between TMDB and Jellyfin
+            item.tmdbId?.let { byTmdbId[it]?.let { exact -> return exact } }
+
             val clean = TmdbRepository.cleanTitleForMatching(item.title)
-            if (clean.isNotBlank()) {
-                byCleanTitle[clean]?.let(candidates::add)
-                byCompactTitle[clean.replace(" ", "")]?.let(candidates::add)
-                for ((jfClean, jf) in cleanEntries) {
-                    if (TmdbRepository.titlesMatchSafely(jfClean, clean)) candidates.add(jf)
+            if (clean.isBlank()) return null
+
+            val exactTitleCandidates = LinkedHashSet<MediaItem>()
+            byCleanTitle[clean]?.let(exactTitleCandidates::addAll)
+            byCompactTitle[clean.replace(" ", "")]?.let(exactTitleCandidates::addAll)
+            exactTitleCandidates.firstOrNull { TmdbRepository.metadataAgrees(item, it) }?.let { return it }
+
+            for ((jfClean, jf) in cleanEntries) {
+                if (TmdbRepository.titlesMatchSafely(jfClean, clean) && TmdbRepository.metadataAgrees(item, jf)) {
+                    return jf
                 }
             }
-            return candidates.firstOrNull { TmdbRepository.metadataAgrees(item, it) }
+            return null
         }
     }
 
@@ -388,7 +431,8 @@ class TmdbRepository(
                         audioBadge = "",
                         streamUrl = "",
                         posterUrl = posterUrl,
-                        backdropUrl = backdropUrl
+                        backdropUrl = backdropUrl,
+                        tmdbId = tmdbId.takeIf { it > 0 }
                     )
                 )
             }
