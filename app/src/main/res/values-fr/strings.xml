@@ -9,6 +9,7 @@
     <string name="settings">Paramètres</string>
     <string name="search">Rechercher</string>
     <string name="search_placeholder">Rechercher films, séries, Jellyfin &amp; Seer…</string>
+    <string name="search_placeholder_no_seer">Rechercher films, séries &amp; apps…</string>
     <string name="search_recent_title">Recherches récentes</string>
     <string name="search_clear_history">Effacer</string>
     <string name="settings_tooltip">Paramètres Abyss</string>
@@ -212,6 +213,13 @@
     <string name="search_results_seer">Découverte &amp; Seer (%1$d)</string>
     <string name="search_results_apps">Applications (%1$d)</string>
     <string name="search_no_results">Aucun résultat trouvé pour \"%1$s\"</string>
+    <string name="search_loading">Recherche en cours…</string>
+    <string name="seer_select_seasons_label">Choisir les saisons à demander</string>
+    <string name="seer_loading_seasons">Chargement des saisons…</string>
+    <string name="seer_all_seasons">Toutes</string>
+    <string name="seer_request_all_seasons">Demander toutes les saisons</string>
+    <string name="seer_request_one_season">Demander la saison %1$d</string>
+    <string name="seer_request_n_seasons">Demander %1$d saisons</string>
 
     <!-- Catalog Screen -->
     <string name="catalog_total_items">%1$d éléments au total</string>

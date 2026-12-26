@@ -105,11 +105,13 @@ fun SettingsDrawer(
     onUpdateWeatherCity: (String) -> Unit = {},
     onSelectTemperatureUnit: (TemperatureUnit) -> Unit = {},
     isCheckingUpdates: Boolean = false,
+    hasOverlayAbove: Boolean = false,
     onCheckForUpdates: () -> Unit = {}
 ) {
     if (isOpen) {
         val slots = LocalFocusSlots.current
         val navJfFocusRequester = slots.requester(FocusSlotHolder.SETTINGS_NAV)
+        val updateBtnFocusRequester = slots.requester(FocusSlotHolder.SETTINGS_UPDATE_BTN)
         val navSeerFocusRequester = remember { FocusRequester() }
         val navAppearanceFocusRequester = remember { FocusRequester() }
         val navRemoteFocusRequester = remember { FocusRequester() }
@@ -123,6 +125,7 @@ fun SettingsDrawer(
             initialFocusRequester = navJfFocusRequester,
             scrimColor = Color(0xFF121316),
             dismissOnScrimClick = false,
+            trapFocus = !hasOverlayAbove && trackPicker == null,
             contentAlignment = Alignment.TopStart,
             restoreFocusTo = slots.requester(FocusSlotHolder.TOP_BAR)
         ) {
@@ -292,6 +295,7 @@ fun SettingsDrawer(
                             label = stringResource(R.string.update_check_button),
                             subLabel = if (isCheckingUpdates) stringResource(R.string.update_checking) else "v${BuildConfig.VERSION_NAME}",
                             icon = if (isCheckingUpdates) AbyssIconType.RESTART else AbyssIconType.INFO,
+                            focusRequester = updateBtnFocusRequester,
                             onClick = onCheckForUpdates
                         )
                     }

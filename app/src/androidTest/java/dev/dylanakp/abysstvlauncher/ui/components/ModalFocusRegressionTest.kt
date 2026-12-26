@@ -57,6 +57,49 @@ class ModalFocusRegressionTest {
     }
 
     @Test
+    fun updateModal_overStackedSettingsHost_receivesFocusAndRestoresOnDismiss() {
+        val showUpdate = mutableStateOf(false)
+        val update = AppUpdate("99.0.0", 990000, "notes", "https://example.invalid/app.apk", 1L)
+        val updateNowLabel = string(R.string.update_action_now)
+        val laterLabel = string(R.string.update_action_later)
+
+        composeTestRule.setContent {
+            val settingsTrigger = androidx.compose.runtime.remember { FocusRequester() }
+            AbyssModalHost(
+                onDismiss = {},
+                initialFocusRequester = settingsTrigger,
+                trapFocus = !showUpdate.value
+            ) {
+                Text(
+                    text = "Check Updates",
+                    modifier = Modifier
+                        .focusRequester(settingsTrigger)
+                        .clickable { showUpdate.value = true }
+                )
+            }
+            AppUpdateModal(
+                update = if (showUpdate.value) update else null,
+                isDownloading = false,
+                downloadProgress = 0f,
+                errorMessage = null,
+                restoreFocusTo = settingsTrigger,
+                onDismiss = { showUpdate.value = false },
+                onUpdate = {}
+            )
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Check Updates").assertIsFocused()
+        composeTestRule.onNodeWithText("Check Updates").pressOk()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(updateNowLabel).assertIsFocused()
+
+        composeTestRule.onNodeWithText(laterLabel).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Check Updates").assertIsFocused()
+    }
+
+    @Test
     fun trackPicker_focusesSelectedOption_restoresToOriginRow() {
         val trigger = FocusRequester()
         val visible = mutableStateOf(true)

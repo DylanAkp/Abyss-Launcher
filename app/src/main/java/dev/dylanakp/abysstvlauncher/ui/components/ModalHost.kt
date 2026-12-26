@@ -33,15 +33,16 @@ fun AbyssModalHost(
     scrimColor: Color = Color.Black.copy(alpha = 0.7f),
     dismissOnBack: Boolean = true,
     dismissOnScrimClick: Boolean = true,
+    trapFocus: Boolean = true,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit
 ) {
-    BackHandler(enabled = dismissOnBack) { onDismiss() }
+    BackHandler(enabled = dismissOnBack && trapFocus) { onDismiss() }
 
     val view = LocalView.current
     LaunchedEffect(Unit) {
         if (!view.hasFocus()) view.requestFocus()
-        for (attempt in 0 until 3) {
+        for (attempt in 0 until 4) {
             withFrameNanos { }
             if (initialFocusRequester.safeRequestFocus()) break
         }
@@ -55,12 +56,16 @@ fun AbyssModalHost(
         modifier = modifier
             .fillMaxSize()
             .background(scrimColor)
-            .pointerInput(dismissOnScrimClick) {
+            .pointerInput(dismissOnScrimClick, trapFocus) {
                 detectTapGestures {
-                    if (dismissOnScrimClick) onDismiss()
+                    if (dismissOnScrimClick && trapFocus) onDismiss()
                 }
             }
-            .focusProperties { onExit = { cancelFocusChange() } }
+            .focusProperties {
+                if (trapFocus) {
+                    onExit = { cancelFocusChange() }
+                }
+            }
             .focusGroup(),
         contentAlignment = contentAlignment,
         content = content

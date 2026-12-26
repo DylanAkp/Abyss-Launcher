@@ -48,12 +48,13 @@ import androidx.compose.ui.unit.sp
 import dev.dylanakp.abysstvlauncher.BuildConfig
 import dev.dylanakp.abysstvlauncher.R
 import dev.dylanakp.abysstvlauncher.data.AppUpdate
+import dev.dylanakp.abysstvlauncher.ui.focus.safeRequestFocus
 import dev.dylanakp.abysstvlauncher.ui.focus.tvClickable
 import dev.dylanakp.abysstvlauncher.theme.AbyssBorderHairline
 import dev.dylanakp.abysstvlauncher.theme.AbyssSurfaceGlassElevated
 import dev.dylanakp.abysstvlauncher.theme.AbyssTextPrimary
 import dev.dylanakp.abysstvlauncher.theme.AbyssTextSecondary
-import kotlinx.coroutines.delay
+import androidx.compose.runtime.withFrameNanos
 
 @Composable
 fun AppUpdateModal(
@@ -61,6 +62,7 @@ fun AppUpdateModal(
     isDownloading: Boolean,
     downloadProgress: Float,
     errorMessage: String?,
+    restoreFocusTo: FocusRequester? = null,
     onDismiss: () -> Unit,
     onUpdate: () -> Unit
 ) {
@@ -68,13 +70,20 @@ fun AppUpdateModal(
 
     val primaryButtonRequester = remember { FocusRequester() }
 
+    LaunchedEffect(isDownloading, errorMessage) {
+        if (!isDownloading && errorMessage != null) {
+            withFrameNanos { }
+            primaryButtonRequester.safeRequestFocus()
+        }
+    }
+
     AbyssModalHost(
         scrimColor = Color(0xD905060A),
         onDismiss = onDismiss,
         dismissOnBack = !isDownloading,
         dismissOnScrimClick = !isDownloading,
         initialFocusRequester = primaryButtonRequester,
-        restoreFocusTo = null
+        restoreFocusTo = restoreFocusTo
     ) {
         Box(
             modifier = Modifier
@@ -158,15 +167,26 @@ fun AppUpdateModal(
                     // Download Progress Indicator
                     if (isDownloading) {
                         Spacer(modifier = Modifier.height(16.dp))
-                        LinearProgressIndicator(
-                            progress = { downloadProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = Color(0xFF7C5CFF),
-                            trackColor = Color(0x33FFFFFF)
-                        )
+                        if (downloadProgress > 0f) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = Color(0xFF7C5CFF),
+                                trackColor = Color(0x33FFFFFF)
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = Color(0xFF7C5CFF),
+                                trackColor = Color(0x33FFFFFF)
+                            )
+                        }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = stringResource(

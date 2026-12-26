@@ -43,6 +43,7 @@ internal fun SettingsSidebarActionButton(
     label: String,
     subLabel: String,
     icon: AbyssIconType,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -54,6 +55,7 @@ internal fun SettingsSidebarActionButton(
 
     Row(
         modifier = Modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale

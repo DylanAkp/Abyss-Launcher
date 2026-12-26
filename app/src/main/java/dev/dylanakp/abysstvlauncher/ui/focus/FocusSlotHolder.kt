@@ -19,6 +19,7 @@ class FocusSlotHolder {
         const val HERO_PLAY = "hero_play"
         const val SEARCH_INPUT = "search_input"
         const val SETTINGS_NAV = "settings_nav"
+        const val SETTINGS_UPDATE_BTN = "settings_update_btn"
         const val TRACK_AUDIO_ROW = "track_audio_row"
         const val TRACK_SUBTITLE_ROW = "track_subtitle_row"
         const val PLAYER_OSD = "player_osd"
