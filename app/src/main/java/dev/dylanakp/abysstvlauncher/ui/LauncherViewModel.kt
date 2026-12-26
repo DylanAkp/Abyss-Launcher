@@ -25,7 +25,9 @@ import dev.dylanakp.abysstvlauncher.data.LauncherPreferences
 import dev.dylanakp.abysstvlauncher.data.LibrarySyncResult
 import dev.dylanakp.abysstvlauncher.data.MediaLibraryCache
 import dev.dylanakp.abysstvlauncher.data.PlaybackHistoryRepository
+import dev.dylanakp.abysstvlauncher.data.SeerFetchException
 import dev.dylanakp.abysstvlauncher.data.SeerRepository
+import dev.dylanakp.abysstvlauncher.data.SeerSeasonInfo
 import dev.dylanakp.abysstvlauncher.data.SkipSegmentRepository
 import dev.dylanakp.abysstvlauncher.data.SystemAppHelper
 import dev.dylanakp.abysstvlauncher.data.TmdbRepository
@@ -70,6 +72,7 @@ import kotlinx.coroutines.withContext
 data class LauncherUiState(
     val selectedTab: AbyssNavTab = AbyssNavTab.HOME,
     val language: AppLanguage = AppLanguage.AUTO,
+    val autoRotateHero: Boolean = true,
     val showHiddenApps: Boolean = false,
 
     val movies: List<MediaItem> = emptyList(),
@@ -98,6 +101,8 @@ data class LauncherUiState(
     val heroIndex: Int = 0,
     val focusedMediaPreview: MediaItem? = null,
     val selectedMediaForDetails: MediaItem? = null,
+    val selectedMediaSeerSeasons: List<SeerSeasonInfo> = emptyList(),
+    val isLoadingSeerSeasons: Boolean = false,
 
     // Built-in Player, Movie & Series Detail state
     val activePlayerSession: PlayerSession? = null,
@@ -149,6 +154,7 @@ data class LauncherUiState(
 }
 
 class LauncherViewModel(
+    private val preferences: LauncherPreferences,
     private val jellyfinWebSocketClient: JellyfinWebSocketClient,
     private val playerManager: PlayerManager,
     private val jellyfinRepository: JellyfinRepository,
@@ -161,7 +167,6 @@ class LauncherViewModel(
     private val skipSegmentRepository: SkipSegmentRepository
 ) : ViewModel() {
 
-    private var prefs: LauncherPreferences? = null
     private var appContext: Context? = null
     private var isInitialized = false
     @Volatile
@@ -173,17 +178,18 @@ class LauncherViewModel(
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
     private val libraryUpdateMutex = Mutex()
+    @Volatile
     private var rawJellyfinResumeItems: List<MediaItem> = emptyList()
     @Volatile
     private var preferredSeriesVersionIds: Map<String, String> = emptyMap()
     private var movieDetailsJob: Job? = null
     private var seriesDetailsJob: Job? = null
-    private var progressSessionId = ""
+    private var seerSeasonsJob: Job? = null
     @Volatile
-    private var lastProgressPositionMs = 0L
+    private var lastReportedProgressKey: String = ""
 
     private val searchDelegate: LauncherSearchDelegate by lazy {
-        LauncherSearchDelegate(viewModelScope, _uiState, { prefs }, jellyfinRepository, seerRepository)
+        LauncherSearchDelegate(viewModelScope, _uiState, { preferences }, jellyfinRepository, seerRepository)
     }
     private val updateDelegate: LauncherUpdateDelegate by lazy {
         LauncherUpdateDelegate(viewModelScope, _uiState, { resId: Int, args: Array<out Any> ->
@@ -211,7 +217,6 @@ class LauncherViewModel(
                 handleJellyfinPlaystate(event)
             }
         }
-        val preferences = prefs ?: LauncherPreferences(context).also { prefs = it }
 
         // 1. Await DataStore load, then parallel load of disk cache, playback history, and installed apps on IO
         viewModelScope.launch(Dispatchers.IO) {
@@ -221,7 +226,13 @@ class LauncherViewModel(
 
             val wCity = preferences.weatherCity
             val tUnit = preferences.temperatureUnit
-            _uiState.update { it.copy(weatherCity = wCity, temperatureUnit = tUnit) }
+            _uiState.update {
+                it.copy(
+                    weatherCity = wCity,
+                    temperatureUnit = tUnit,
+                    autoRotateHero = preferences.autoRotateHero
+                )
+            }
             fetchWeather(wCity)
             startWeatherLoop()
 
@@ -248,8 +259,6 @@ class LauncherViewModel(
                 preferences.seerConfig = seerConfig
             }
 
-            val initialTab = if (!seerConfig.isConfigured && _uiState.value.selectedTab == AbyssNavTab.DISCOVER) AbyssNavTab.HOME else _uiState.value.selectedTab
-
             val cachedDeferred = async { mediaLibraryCache.load(context) }
             val historyDeferred = async { playbackHistoryRepository.getAllEntries(context) }
             val appsDeferred = async {
@@ -267,29 +276,36 @@ class LauncherViewModel(
 
             val enrichedMovies = applyHistoryToItems(cached?.movies.orEmpty(), history)
             val enrichedSeries = applyHistoryToItems(cached?.series.orEmpty(), history)
+            val showHidden = preferences.showHiddenApps
+            val autoRotate = preferences.autoRotateHero
+            val trackPref = preferences.trackPreference
+            val watchlist = preferences.watchlistIds
+            val searchHist = preferences.searchHistory
 
-            val baseState = _uiState.value.copy(
-                selectedTab = initialTab,
-                allApps = apps,
-                language = lang,
-                showHiddenApps = preferences.showHiddenApps,
-                jellyfinConfig = jfConfig,
-                seerConfig = seerConfig,
-                trackPreference = preferences.trackPreference,
-                watchlistIds = preferences.watchlistIds,
-                playbackHistory = history,
-                searchHistory = preferences.searchHistory,
-                seerTrending = cached?.seerTrending.orEmpty(),
-                seerPopularMovies = cached?.seerPopularMovies.orEmpty(),
-                seerPopularTv = cached?.seerPopularTv.orEmpty(),
-                seerRequests = cached?.seerRequests.orEmpty()
-            )
-
-            updateLibraryState {
-                baseState.copy(
-                    movies = enrichedMovies.ifEmpty { baseState.movies },
-                    series = enrichedSeries.ifEmpty { baseState.series },
-                    tmdbTrending = cached?.tmdbTrending ?: baseState.tmdbTrending,
+            updateLibraryState { current ->
+                val safeTab = if (!seerConfig.isConnected && current.selectedTab == AbyssNavTab.DISCOVER) {
+                    AbyssNavTab.HOME
+                } else {
+                    current.selectedTab
+                }
+                current.copy(
+                    selectedTab = safeTab,
+                    allApps = apps,
+                    language = lang,
+                    autoRotateHero = autoRotate,
+                    showHiddenApps = showHidden,
+                    jellyfinConfig = jfConfig,
+                    seerConfig = seerConfig,
+                    trackPreference = trackPref,
+                    watchlistIds = watchlist,
+                    searchHistory = searchHist,
+                    movies = enrichedMovies.ifEmpty { current.movies },
+                    series = enrichedSeries.ifEmpty { current.series },
+                    tmdbTrending = cached?.tmdbTrending?.ifEmpty { current.tmdbTrending } ?: current.tmdbTrending,
+                    seerTrending = cached?.seerTrending?.ifEmpty { current.seerTrending } ?: current.seerTrending,
+                    seerPopularMovies = cached?.seerPopularMovies?.ifEmpty { current.seerPopularMovies } ?: current.seerPopularMovies,
+                    seerPopularTv = cached?.seerPopularTv?.ifEmpty { current.seerPopularTv } ?: current.seerPopularTv,
+                    seerRequests = cached?.seerRequests?.ifEmpty { current.seerRequests } ?: current.seerRequests,
                     playbackHistory = history
                 )
             }
@@ -315,6 +331,7 @@ class LauncherViewModel(
                         val currentMovies = _uiState.value.movies
                         val currentSeries = _uiState.value.series
                         val enrichedTrending = tmdbRepository.enrichWithJellyfinStreams(trending, currentMovies, currentSeries)
+                        mediaLibraryCache.saveTmdbTrending(enrichedTrending)
                         updateLibraryState { it.copy(tmdbTrending = enrichedTrending) }
                     }
                 } catch (_: Exception) {}
@@ -334,17 +351,16 @@ class LauncherViewModel(
     }
 
     private suspend fun loadSeriesVersionIds(seriesIds: List<String>): Map<String, String> {
-        val prefs = prefs ?: return emptyMap()
         return buildMap {
             seriesIds.forEach { id ->
-                prefs.getSeriesVersion(id)?.takeIf { it.isNotBlank() }?.let { put(id, it) }
+                preferences.getSeriesVersion(id)?.takeIf { it.isNotBlank() }?.let { put(id, it) }
             }
         }
     }
 
     private fun persistSeriesVersion(seriesId: String, versionId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { prefs?.setSeriesVersion(seriesId, versionId) }
+            runCatching { preferences.setSeriesVersion(seriesId, versionId) }
                 .onFailure { Log.w("AbyssSeriesVersion", "Failed to persist version for $seriesId", it) }
         }
     }
@@ -360,15 +376,13 @@ class LauncherViewModel(
 
     private fun endActiveSession() {
         if (_uiState.value.activePlayerSession == null) return
-        val posMs = playerManager.positionState.value.currentPositionMs
-        val durMs = playerManager.state.value.durationMs
+        val posMs = playerManager.currentPositionMs()
+        val durMs = playerManager.currentDurationMs()
         closePlayer(posMs, durMs)
     }
 
-    private fun resolveProgressSession(override: PlayerSession?): PlayerSession? {
-        val active = _uiState.value.activePlayerSession ?: return null
-        return if (override != null && override.mediaItem.id == active.mediaItem.id) override else active
-    }
+    private fun resolveProgressSession(override: PlayerSession?): PlayerSession? =
+        override ?: _uiState.value.activePlayerSession
 
     private suspend fun setJellyfinWatched(config: JellyfinConfig, ids: List<String>, watched: Boolean) {
         ids.chunked(WATCH_BATCH_SIZE).forEach { batch ->
@@ -478,9 +492,11 @@ class LauncherViewModel(
             val continueHero = continueSeries.firstOrNull { it.backdropUrl.isNotBlank() && it.backdropUrl != it.posterUrl }
                 ?: continueWatching.firstOrNull { it.backdropUrl.isNotBlank() && it.backdropUrl != it.posterUrl }
 
-            val validSeer = (current.seerTrending + current.seerPopularMovies + current.seerPopularTv)
-                .filter { it.backdropUrl.isNotBlank() && it.backdropUrl != it.posterUrl }
-                .take(12)
+            val validSeer = if (current.seerConfig.isConnected) {
+                (current.seerTrending + current.seerPopularMovies + current.seerPopularTv)
+                    .filter { it.backdropUrl.isNotBlank() && it.backdropUrl != it.posterUrl }
+                    .take(12)
+            } else emptyList()
 
             val validMovies = movies.filter { it.backdropUrl.isNotBlank() && it.backdropUrl != it.posterUrl }.take(6)
             val validSeries = series.filter { it.backdropUrl.isNotBlank() && it.backdropUrl != it.posterUrl }.take(6)
@@ -593,7 +609,11 @@ class LauncherViewModel(
         openMovieDetails(playableMovieItem)
     }
 
-    private fun launchMoviePlayback(context: Context, item: MediaItem) {
+    private fun launchMoviePlayback(
+        context: Context,
+        item: MediaItem,
+        startPositionMsOverride: Long? = null
+    ) {
         val state = _uiState.value
         val safeStreamUrl = jellyfinRepository.sanitizeStreamUrl(item.streamUrl, state.jellyfinConfig)
         val safeItem = item.copy(streamUrl = safeStreamUrl)
@@ -615,6 +635,8 @@ class LauncherViewModel(
             val savedPos = if (savedEntry != null && savedEntry.progressPercent < 0.95f) {
                 savedEntry.positionMs
             } else 0L
+            val initialStartMs = startPositionMsOverride?.coerceAtLeast(0L) ?: 0L
+            val resumePromptPos = if (startPositionMsOverride != null) 0L else savedPos
 
             val session = PlayerSession(
                 mediaItem = safeItem,
@@ -622,13 +644,13 @@ class LauncherViewModel(
                 rawStreamUrl = item.streamUrl,
                 title = safeItem.title(),
                 subtitle = listOf(safeItem.year, safeItem.groupTitle()).filter { it.isNotBlank() }.joinToString(" • "),
-                startPositionMs = 0L,
-                savedResumePositionMs = savedPos
+                startPositionMs = initialStartMs,
+                savedResumePositionMs = resumePromptPos
             )
 
             val jfId = safeItem.jellyfinId.ifBlank { safeItem.id }
             runCatching { jellyfinRepository.preparePlayback(state.jellyfinConfig, jfId) }
-            runCatching { jellyfinRepository.reportPlaybackStart(state.jellyfinConfig, jfId, savedPos) }
+            runCatching { jellyfinRepository.reportPlaybackStart(state.jellyfinConfig, jfId, startPositionMsOverride ?: savedPos) }
 
             if (savedEntry == null) {
                 playbackHistoryRepository.saveProgress(
@@ -725,7 +747,12 @@ class LauncherViewModel(
         }
     }
 
-    fun playMovie(context: Context, item: MediaItem, versionId: String? = null) {
+    fun playMovie(
+        context: Context,
+        item: MediaItem,
+        versionId: String? = null,
+        startPositionMsOverride: Long? = null
+    ) {
         val config = _uiState.value.jellyfinConfig
         val jfId = item.jellyfinId.ifBlank { item.id }
         val streamUrl = if (config.isConfigured && jfId.isNotBlank()) {
@@ -733,7 +760,7 @@ class LauncherViewModel(
         } else {
             jellyfinRepository.sanitizeStreamUrl(item.streamUrl, config, versionId)
         }
-        launchMoviePlayback(context, item.copy(streamUrl = streamUrl))
+        launchMoviePlayback(context, item.copy(streamUrl = streamUrl), startPositionMsOverride)
     }
 
     fun playTrailer(context: Context, trailerUrl: String, title: String) {
@@ -861,7 +888,8 @@ class LauncherViewModel(
         episode: SeriesEpisode,
         nextEpisode: SeriesEpisode?,
         startPositionMs: Long,
-        versionId: String? = null
+        versionId: String? = null,
+        directStart: Boolean = false
     ) {
         val ctx = appContext ?: return
         val config = _uiState.value.jellyfinConfig
@@ -896,11 +924,11 @@ class LauncherViewModel(
         val session = PlayerSession(
             mediaItem = seriesItem.copy(id = safeEpisode.id, streamUrl = safeStreamUrl),
             streamUrl = safeStreamUrl,
-            rawStreamUrl = episode.streamUrl,
+            rawStreamUrl = safeStreamUrl,
             title = "${seriesItem.title()} — $epCode",
             subtitle = safeEpisode.title,
-            startPositionMs = 0L,
-            savedResumePositionMs = startPositionMs,
+            startPositionMs = if (directStart) startPositionMs.coerceAtLeast(0L) else 0L,
+            savedResumePositionMs = if (directStart) 0L else startPositionMs,
             seriesId = seriesItem.id,
             seasonNumber = safeEpisode.seasonNumber,
             episodeNumber = safeEpisode.episodeNumber,
@@ -949,6 +977,8 @@ class LauncherViewModel(
     fun playNextEpisodeInPlayer(nextEpisode: SeriesEpisode?) {
         val currentSession = _uiState.value.activePlayerSession ?: return
         val seriesId = currentSession.seriesId.ifBlank { currentSession.mediaItem.id }
+        val finishedPosMs = playerManager.currentPositionMs()
+        val finishedDurMs = playerManager.currentDurationMs()
 
         viewModelScope.launch(Dispatchers.IO) {
             val seriesDetails = _uiState.value.activeSeriesDetails ?: run {
@@ -971,6 +1001,33 @@ class LauncherViewModel(
                     showStatusMessage(R.string.msg_series_complete, durationMs = 3000L)
                 }
                 return@launch
+            }
+
+            if (!currentSession.isTrailer && (finishedDurMs > 0L || finishedPosMs > 0L)) {
+                val cfg = _uiState.value.jellyfinConfig
+                val curId = currentSession.mediaItem.id
+                val effectivePos = if (finishedDurMs > 0L && finishedPosMs <= 0L) finishedDurMs else finishedPosMs
+                runCatching { jellyfinRepository.reportPlaybackStopped(cfg, curId, effectivePos) }
+                    .onFailure { Log.w("AbyssPlayback", "Next-episode stop report failed for $curId", it) }
+                appContext?.let { ctx ->
+                    runCatching {
+                        playbackHistoryRepository.saveProgress(
+                            context = ctx,
+                            itemId = curId,
+                            positionMs = effectivePos,
+                            durationMs = finishedDurMs,
+                            seriesId = currentSession.seriesId,
+                            seasonNumber = currentSession.seasonNumber,
+                            episodeNumber = currentSession.episodeNumber,
+                            episodeTitle = currentSession.subtitle,
+                            streamUrl = currentSession.streamUrl,
+                            title = currentSession.mediaItem.title(),
+                            posterUrl = currentSession.mediaItem.posterUrl,
+                            backdropUrl = currentSession.mediaItem.backdropUrl.ifBlank { currentSession.mediaItem.posterUrl },
+                            category = MediaCategory.SERIES.name
+                        )
+                    }.onFailure { Log.w("AbyssPlayback", "Next-episode history save failed for $curId", it) }
+                }
             }
 
             val targetIdx = allEps.indexOfFirst { it.id == targetNext.id }
@@ -999,9 +1056,9 @@ class LauncherViewModel(
         if (durationMs <= 0L && positionMs <= 0L) return
 
         val itemId = session.mediaItem.id
-        if (itemId == progressSessionId && positionMs <= lastProgressPositionMs) return
-        progressSessionId = itemId
-        lastProgressPositionMs = positionMs
+        val reportKey = "$itemId:${positionMs / 1000L}:$isPaused"
+        if (reportKey == lastReportedProgressKey) return
+        lastReportedProgressKey = reportKey
         val isTrailer = session.isTrailer
         val config = _uiState.value.jellyfinConfig
 
@@ -1034,7 +1091,7 @@ class LauncherViewModel(
         val ctx = appContext
         val session = _uiState.value.activePlayerSession ?: return
         _uiState.update { it.copy(activePlayerSession = null) }
-        progressSessionId = ""
+        lastReportedProgressKey = ""
         if (ctx == null || (durationMs <= 0L && positionMs <= 0L)) return
         val isTrailer = session.isTrailer
         val itemId = session.mediaItem.id
@@ -1073,7 +1130,9 @@ class LauncherViewModel(
     }
 
     fun openMediaDetails(item: MediaItem) {
+        seerSeasonsJob?.cancel()
         val config = _uiState.value.jellyfinConfig
+        val seerConfig = _uiState.value.seerConfig
         val isExternalCatalogItem = item.id.startsWith("seer_") || item.id.startsWith("tmdb_")
         val jfId = item.jellyfinId.ifBlank { if (isExternalCatalogItem) "" else item.id }
         val resolved = if (item.streamUrl.isBlank() && config.isConfigured && jfId.isNotBlank()) {
@@ -1086,11 +1145,47 @@ class LauncherViewModel(
                 jellyfinRepository.preparePlayback(config, jfId)
             }
         }
-        _uiState.update { it.copy(selectedMediaForDetails = resolved) }
+        val shouldLoadSeasons = seerConfig.isConnected &&
+            resolved.category == MediaCategory.SERIES &&
+            resolved.tmdbId != null &&
+            resolved.streamUrl.isBlank() &&
+            resolved.jellyfinId.isBlank() &&
+            resolved.seerStatus != SeerMediaStatus.AVAILABLE
+
+        _uiState.update {
+            it.copy(
+                selectedMediaForDetails = resolved,
+                selectedMediaSeerSeasons = emptyList(),
+                isLoadingSeerSeasons = shouldLoadSeasons
+            )
+        }
+
+        if (shouldLoadSeasons) {
+            val tmdbId = resolved.tmdbId
+            seerSeasonsJob = viewModelScope.launch(Dispatchers.IO) {
+                val seasons = runCatching { seerRepository.fetchTvSeasons(seerConfig, tmdbId) }
+                    .getOrDefault(emptyList())
+                _uiState.update { state ->
+                    if (state.selectedMediaForDetails?.id == resolved.id) {
+                        state.copy(
+                            selectedMediaSeerSeasons = seasons,
+                            isLoadingSeerSeasons = false
+                        )
+                    } else state
+                }
+            }
+        }
     }
 
     fun closeMediaDetails() {
-        _uiState.update { it.copy(selectedMediaForDetails = null) }
+        seerSeasonsJob?.cancel()
+        _uiState.update {
+            it.copy(
+                selectedMediaForDetails = null,
+                selectedMediaSeerSeasons = emptyList(),
+                isLoadingSeerSeasons = false
+            )
+        }
     }
 
     fun openMediaContextMenu(item: MediaItem) {
@@ -1134,7 +1229,6 @@ class LauncherViewModel(
     }
 
     fun movePinnedApp(context: Context, app: TvAppInfo, delta: Int) {
-        val preferences = prefs ?: return
         val currentPinned = preferences.pinnedPackages.toMutableList()
         val idx = currentPinned.indexOf(app.packageName)
         if (idx != -1) {
@@ -1155,11 +1249,11 @@ class LauncherViewModel(
             password = pass,
             accessToken = "" // Clear old token to force re-auth
         )
-        prefs?.jellyfinConfig = updated
+        preferences.jellyfinConfig = updated
         hasSyncedJellyfinThisSession = false
         _uiState.update { it.copy(jellyfinConfig = updated) }
         viewModelScope.launch(Dispatchers.IO) {
-            prefs?.awaitWrites()
+            preferences.awaitWrites()
             syncJellyfinLibrary(updated, showToast = true)
         }
     }
@@ -1173,8 +1267,8 @@ class LauncherViewModel(
                 val authRes = jellyfinRepository.authenticate(config)
                 if (authRes.isSuccess) {
                     val authed = authRes.getOrThrow()
-                    prefs?.jellyfinConfig = authed
-                    prefs?.awaitWrites()
+                    preferences.jellyfinConfig = authed
+                    preferences.awaitWrites()
                     _uiState.update { it.copy(jellyfinConfig = authed) }
                     jellyfinWebSocketClient.connect(authed)
                     authed
@@ -1201,19 +1295,18 @@ class LauncherViewModel(
                 val reAuthRes = jellyfinRepository.authenticate(activeConfig.copy(accessToken = ""))
                 if (reAuthRes.isSuccess) {
                     activeConfig = reAuthRes.getOrThrow()
-                    prefs?.jellyfinConfig = activeConfig
-                    prefs?.awaitWrites()
+                    preferences.jellyfinConfig = activeConfig
+                    preferences.awaitWrites()
                     _uiState.update { it.copy(jellyfinConfig = activeConfig) }
                     jellyfinWebSocketClient.connect(activeConfig)
                     syncResult = jellyfinRepository.syncLibraryDetailed(activeConfig)
                 }
             }
 
-            val resumeItems = runCatching { jellyfinRepository.fetchResumeAndNextUp(activeConfig) }
-                .getOrDefault(emptyList())
-
             if (syncResult is LibrarySyncResult.Success) {
                 val lib = syncResult.library
+                val resumeItems = runCatching { jellyfinRepository.fetchResumeAndNextUp(activeConfig) }
+                    .getOrNull()
                 hasSyncedJellyfinThisSession = true
                 if (lib.movies.isEmpty() && lib.series.isEmpty() && (_uiState.value.movies.isNotEmpty() || _uiState.value.series.isNotEmpty())) {
                     Log.w("AbyssJellyfin", "Sync succeeded with an empty library; preserving cached items without re-auth")
@@ -1226,19 +1319,25 @@ class LauncherViewModel(
                     syncedMoviesCount = lib.movies.size,
                     syncedSeriesCount = lib.series.size
                 )
-                prefs?.jellyfinConfig = updatedConfig
+                preferences.jellyfinConfig = updatedConfig
 
-                appContext?.let { ctx ->
-                    mediaLibraryCache.save(ctx, lib)
+                mediaLibraryCache.saveJellyfinLibrary(lib.movies, lib.series)
+
+                if (resumeItems != null) {
+                    rawJellyfinResumeItems = resumeItems
                 }
-
-                rawJellyfinResumeItems = resumeItems
                 updateLibraryState { current ->
+                    val moviesWithHistory = applyHistoryToItems(lib.movies, current.playbackHistory)
+                    val seriesWithHistory = applyHistoryToItems(lib.series, current.playbackHistory)
                     current.copy(
                         jellyfinConfig = updatedConfig,
                         isSyncingJellyfin = false,
-                        movies = lib.movies,
-                        series = lib.series
+                        movies = moviesWithHistory,
+                        series = seriesWithHistory,
+                        tmdbTrending = tmdbRepository.enrichWithJellyfinStreams(current.tmdbTrending, moviesWithHistory, seriesWithHistory),
+                        seerTrending = tmdbRepository.enrichWithJellyfinStreams(current.seerTrending, moviesWithHistory, seriesWithHistory),
+                        seerPopularMovies = tmdbRepository.enrichWithJellyfinStreams(current.seerPopularMovies, moviesWithHistory, seriesWithHistory),
+                        seerPopularTv = tmdbRepository.enrichWithJellyfinStreams(current.seerPopularTv, moviesWithHistory, seriesWithHistory)
                     )
                 }
                 if (showToast) {
@@ -1259,16 +1358,38 @@ class LauncherViewModel(
 
     fun saveAndTestSeer(serverUrl: String, apiKey: String) {
         val updated = _uiState.value.seerConfig.copy(
-            serverUrl = serverUrl,
-            apiKey = apiKey
+            serverUrl = serverUrl.trim(),
+            apiKey = apiKey.trim()
         )
-        prefs?.seerConfig = updated
+        preferences.seerConfig = updated
         hasSyncedSeerThisSession = false
-        val safeTab = if (!updated.isConfigured && _uiState.value.selectedTab == AbyssNavTab.DISCOVER) AbyssNavTab.HOME else _uiState.value.selectedTab
+        val safeTab = if (!updated.isConnected && _uiState.value.selectedTab == AbyssNavTab.DISCOVER) AbyssNavTab.HOME else _uiState.value.selectedTab
+
+        if (!updated.isConfigured) {
+            seerPollingJob?.cancel()
+            seerRepository.clearCache()
+            viewModelScope.launch(Dispatchers.IO) {
+                preferences.awaitWrites()
+                mediaLibraryCache.saveSeerCatalog(emptyList(), emptyList(), emptyList(), emptyList())
+                updateLibraryState { current ->
+                    current.copy(
+                        seerConfig = updated,
+                        isTestingSeer = false,
+                        selectedTab = safeTab,
+                        seerTrending = emptyList(),
+                        seerPopularMovies = emptyList(),
+                        seerPopularTv = emptyList(),
+                        seerRequests = emptyList()
+                    )
+                }
+            }
+            return
+        }
+
         _uiState.update { it.copy(seerConfig = updated, isTestingSeer = true, selectedTab = safeTab) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            prefs?.awaitWrites()
+            preferences.awaitWrites()
             val testRes = seerRepository.testConnection(updated)
             withContext(Dispatchers.Main) {
                 _uiState.update { it.copy(isTestingSeer = false) }
@@ -1291,8 +1412,8 @@ class LauncherViewModel(
                 if (authRes.isSuccess) {
                     val key = authRes.getOrThrow()
                     val authed = config.copy(apiKey = key)
-                    prefs?.seerConfig = authed
-                    prefs?.awaitWrites()
+                    preferences.seerConfig = authed
+                    preferences.awaitWrites()
                     _uiState.update { it.copy(seerConfig = authed) }
                     authed
                 } else config
@@ -1305,10 +1426,10 @@ class LauncherViewModel(
 
             Log.d("AbyssSeer", "Syncing Seer data from ${activeConfig.serverUrl}...")
             suspend fun fetchSeerBatch(cfg: SeerConfig) = coroutineScope {
-                val t = async { runCatching { seerRepository.fetchTrending(cfg) } }
-                val m = async { runCatching { seerRepository.fetchDiscoverMovies(cfg) } }
-                val tv = async { runCatching { seerRepository.fetchDiscoverTv(cfg) } }
-                val r = async { runCatching { seerRepository.fetchRequests(cfg) } }
+                val t = async { seerRepository.fetchTrendingResult(cfg) }
+                val m = async { seerRepository.fetchDiscoverMoviesResult(cfg) }
+                val tv = async { seerRepository.fetchDiscoverTvResult(cfg) }
+                val r = async { seerRepository.fetchRequestsResult(cfg) }
                 listOf(t.await(), m.await(), tv.await(), r.await())
             }
 
@@ -1318,16 +1439,19 @@ class LauncherViewModel(
             var popTvRes = batch[2]
             var requestsRes = batch[3]
 
-            val isAuthFailed = listOf(trendingRes, popMoviesRes, popTvRes, requestsRes).any { it.isFailure }
+            val isAuthFailed = listOf(trendingRes, popMoviesRes, popTvRes, requestsRes).any { res ->
+                val code = (res.exceptionOrNull() as? SeerFetchException)?.httpCode
+                code == 401 || code == 403
+            }
 
             if (isAuthFailed && jf.isConfigured && jf.username.isNotBlank()) {
-                Log.i("AbyssSeer", "Seer sync failed (trending/movies/tv/requests); re-authenticating with Jellyfin credentials...")
+                Log.i("AbyssSeer", "Seer sync failed with auth error (401/403); re-authenticating with Jellyfin credentials...")
                 val reAuthRes = seerRepository.authenticateWithJellyfin(activeConfig.serverUrl, jf.username, jf.password)
                 if (reAuthRes.isSuccess) {
                     val newKey = reAuthRes.getOrThrow()
                     activeConfig = activeConfig.copy(apiKey = newKey)
-                    prefs?.seerConfig = activeConfig
-                    prefs?.awaitWrites()
+                    preferences.seerConfig = activeConfig
+                    preferences.awaitWrites()
                     _uiState.update { it.copy(seerConfig = activeConfig) }
 
                     batch = fetchSeerBatch(activeConfig)
@@ -1338,43 +1462,44 @@ class LauncherViewModel(
                 }
             }
 
-            val trending = trendingRes.getOrDefault(emptyList())
-            val popMovies = popMoviesRes.getOrDefault(emptyList())
-            val popTv = popTvRes.getOrDefault(emptyList())
-            val requests = requestsRes.getOrDefault(emptyList())
+            val allFailed = listOf(trendingRes, popMoviesRes, popTvRes, requestsRes).all { it.isFailure }
             val allSucceeded = listOf(trendingRes, popMoviesRes, popTvRes, requestsRes).all { it.isSuccess }
             hasSyncedSeerThisSession = allSucceeded
 
-            Log.d("AbyssSeer", "Seer sync complete: ${trending.size} trending, ${popMovies.size} pop movies, ${popTv.size} pop tv, ${requests.size} requests")
-
-            if (!allSucceeded && _uiState.value.seerTrending.isNotEmpty()) {
-                Log.w("AbyssSeer", "Seer sync failed; preserving existing cached items")
+            if (allFailed) {
+                Log.w("AbyssSeer", "Seer sync failed for all endpoints; preserving existing cached items")
                 return@launch
             }
 
-            val curMovies = _uiState.value.movies
-            val curSeries = _uiState.value.series
+            val curState = _uiState.value
+            val curMovies = curState.movies
+            val curSeries = curState.series
 
-            val enrichedTrending = tmdbRepository.enrichWithJellyfinStreams(trending, curMovies, curSeries)
-            val enrichedPopMovies = tmdbRepository.enrichWithJellyfinStreams(popMovies, curMovies, curSeries)
-            val enrichedPopTv = tmdbRepository.enrichWithJellyfinStreams(popTv, curMovies, curSeries)
+            val enrichedTrending = trendingRes.getOrNull()?.let {
+                tmdbRepository.enrichWithJellyfinStreams(it, curMovies, curSeries)
+            } ?: curState.seerTrending
+            val enrichedPopMovies = popMoviesRes.getOrNull()?.let {
+                tmdbRepository.enrichWithJellyfinStreams(it, curMovies, curSeries)
+            } ?: curState.seerPopularMovies
+            val enrichedPopTv = popTvRes.getOrNull()?.let {
+                tmdbRepository.enrichWithJellyfinStreams(it, curMovies, curSeries)
+            } ?: curState.seerPopularTv
+            val requests = requestsRes.getOrNull() ?: curState.seerRequests
+
+            Log.d("AbyssSeer", "Seer sync complete: ${enrichedTrending.size} trending, ${enrichedPopMovies.size} pop movies, ${enrichedPopTv.size} pop tv, ${requests.size} requests")
 
             val updatedConfig = activeConfig.copy(
                 lastSyncTimestamp = System.currentTimeMillis(),
                 requestedCount = requests.size
             )
-            prefs?.seerConfig = updatedConfig
+            preferences.seerConfig = updatedConfig
 
-            appContext?.let { ctx ->
-                val currentLib = mediaLibraryCache.load(ctx)
-                val updatedLib = (currentLib ?: SyncedLibrary()).copy(
-                    seerTrending = enrichedTrending,
-                    seerPopularMovies = enrichedPopMovies,
-                    seerPopularTv = enrichedPopTv,
-                    seerRequests = requests
-                )
-                mediaLibraryCache.save(ctx, updatedLib)
-            }
+            mediaLibraryCache.saveSeerCatalog(
+                trending = enrichedTrending,
+                popularMovies = enrichedPopMovies,
+                popularTv = enrichedPopTv,
+                requests = requests
+            )
 
             updateLibraryState { current ->
                 current.copy(
@@ -1405,17 +1530,20 @@ class LauncherViewModel(
 
                 val activeConfig = _uiState.value.seerConfig
                 if (activeConfig.isConfigured && activeConfig.apiKey.isNotBlank()) {
-                    val requests = seerRepository.fetchRequests(activeConfig)
-                    _uiState.update { it.copy(seerRequests = requests) }
+                    val requestsRes = seerRepository.fetchRequestsResult(activeConfig)
+                    if (requestsRes.isSuccess) {
+                        val requests = requestsRes.getOrThrow()
+                        _uiState.update { it.copy(seerRequests = requests) }
 
-                    // If a download finished (requests became available in Jellyfin), refresh Jellyfin library
-                    val jfConfig = _uiState.value.jellyfinConfig
-                    if (hasActiveDownloads && jfConfig.isConfigured) {
-                        val stillDownloading = requests.any {
-                            it.seerStatus == SeerMediaStatus.PROCESSING || it.downloadProgress != null
-                        }
-                        if (!stillDownloading) {
-                            syncJellyfinLibrary(jfConfig, showToast = false)
+                        // If a download finished (requests became available in Jellyfin), refresh Jellyfin library
+                        val jfConfig = _uiState.value.jellyfinConfig
+                        if (hasActiveDownloads && jfConfig.isConfigured) {
+                            val stillDownloading = requests.any {
+                                it.seerStatus == SeerMediaStatus.PROCESSING || it.downloadProgress != null
+                            }
+                            if (!stillDownloading) {
+                                syncJellyfinLibrary(jfConfig, showToast = false)
+                            }
                         }
                     }
                 }
@@ -1425,7 +1553,6 @@ class LauncherViewModel(
 
     fun refreshInstalledApps(context: Context) {
         if (appContext == null) appContext = context.applicationContext
-        if (prefs == null) prefs = LauncherPreferences(context)
         refreshAppsList()
     }
 
@@ -1475,13 +1602,13 @@ class LauncherViewModel(
         }
     }
 
-    fun requestMediaOnSeer(item: MediaItem) {
+    fun requestMediaOnSeer(item: MediaItem, seasons: List<Int>? = null) {
         val config = _uiState.value.seerConfig
         val tmdbId = item.tmdbId ?: return
         val isTv = item.category == MediaCategory.SERIES
 
         viewModelScope.launch(Dispatchers.IO) {
-            val res = seerRepository.requestMedia(config, tmdbId, isTv)
+            val res = seerRepository.requestMedia(config, tmdbId, isTv, seasons)
             withContext(Dispatchers.Main) {
                 if (res.isSuccess) {
                     showStatusMessage(R.string.msg_seer_request_success, durationMs = 3500L)
@@ -1502,9 +1629,16 @@ class LauncherViewModel(
     fun removeFromContinueWatching(item: MediaItem) {
         val ctx = appContext ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            playbackHistoryRepository.clearEntry(ctx, item.id)
+            if (item.category == MediaCategory.SERIES) {
+                playbackHistoryRepository.clearSeriesEntries(ctx, item.id)
+            } else {
+                playbackHistoryRepository.clearEntry(ctx, item.id)
+            }
+            val jfId = item.jellyfinId.ifBlank { item.id }
             val updatedHistory = playbackHistoryRepository.getAllEntries(ctx)
-            rawJellyfinResumeItems = rawJellyfinResumeItems.filter { it.id != item.id }
+            rawJellyfinResumeItems = rawJellyfinResumeItems.filter {
+                it.id != item.id && it.jellyfinId != jfId && it.id != jfId
+            }
             updateLibraryState { current ->
                 current.copy(
                     selectedMediaForMenu = null,
@@ -1519,12 +1653,16 @@ class LauncherViewModel(
         val ctx = appContext ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val hist = playbackHistoryRepository.getEntry(ctx, item.id)
-            val isWatched = (hist?.progressPercent ?: 0f) >= 0.95f
+            val isWatched = (hist?.progressPercent ?: item.progressPercent) >= 0.95f
             val jfConfig = _uiState.value.jellyfinConfig
 
             val jfId = item.jellyfinId.ifBlank { item.id }
-            playbackHistoryRepository.clearEntry(ctx, item.id)
-            rawJellyfinResumeItems = rawJellyfinResumeItems.filter { it.id != jfId && it.jellyfinId != jfId }
+            if (item.category == MediaCategory.SERIES) {
+                playbackHistoryRepository.clearSeriesEntries(ctx, item.id)
+            } else {
+                playbackHistoryRepository.clearEntry(ctx, item.id)
+            }
+            rawJellyfinResumeItems = rawJellyfinResumeItems.filter { it.id != jfId && it.jellyfinId != jfId && it.id != item.id }
             runCatching {
                 if (isWatched) jellyfinRepository.markUnwatched(jfConfig, jfId)
                 else jellyfinRepository.markWatched(jfConfig, jfId)
@@ -1560,7 +1698,7 @@ class LauncherViewModel(
             currentIds.add(item.id)
             true
         }
-        prefs?.watchlistIds = currentIds
+        preferences.watchlistIds = currentIds
         _uiState.update { current ->
             current.copy(
                 watchlistIds = currentIds,
@@ -1710,21 +1848,23 @@ class LauncherViewModel(
 
     fun setWeatherCity(newCity: String) {
         val city = newCity.trim().ifBlank { "Paris" }
-        prefs?.weatherCity = city
+        preferences.weatherCity = city
         _uiState.update { it.copy(weatherCity = city) }
         weatherRepository.clearCache()
         fetchWeather(city)
     }
 
     fun setTemperatureUnit(unit: dev.dylanakp.abysstvlauncher.model.TemperatureUnit) {
-        prefs?.temperatureUnit = unit
+        preferences.temperatureUnit = unit
         _uiState.update { it.copy(temperatureUnit = unit) }
     }
 
     private var weatherJob: Job? = null
+    private var weatherFetchJob: Job? = null
 
     private fun fetchWeather(city: String) {
-        viewModelScope.launch {
+        weatherFetchJob?.cancel()
+        weatherFetchJob = viewModelScope.launch {
             val info = weatherRepository.getWeather(city)
             _uiState.update { it.copy(weatherInfo = info) }
         }
@@ -1735,7 +1875,7 @@ class LauncherViewModel(
         weatherJob = viewModelScope.launch {
             while (isActive) {
                 delay(30 * 60 * 1000L)
-                val city = prefs?.weatherCity ?: "Paris"
+                val city = preferences.weatherCity
                 val info = weatherRepository.getWeather(city)
                 _uiState.update { it.copy(weatherInfo = info) }
             }
@@ -1743,7 +1883,7 @@ class LauncherViewModel(
     }
 
     fun setLanguage(lang: AppLanguage) {
-        prefs?.language = lang
+        preferences.language = lang
         _uiState.update { it.copy(language = lang) }
         viewModelScope.launch {
             seerRepository.clearCache()
@@ -1755,22 +1895,26 @@ class LauncherViewModel(
 
     fun setPlayerPreference(pref: PlayerPreference) {
         val updated = _uiState.value.jellyfinConfig.copy(playerPreference = pref)
-        prefs?.jellyfinConfig = updated
+        preferences.jellyfinConfig = updated
         _uiState.update { it.copy(jellyfinConfig = updated) }
     }
 
     fun setTrackPreference(pref: TrackPreference) {
-        prefs?.trackPreference = pref
+        preferences.trackPreference = pref
         _uiState.update { it.copy(trackPreference = pref) }
     }
 
+    fun setAutoRotateHero(enabled: Boolean) {
+        preferences.autoRotateHero = enabled
+        _uiState.update { it.copy(autoRotateHero = enabled) }
+    }
+
     fun setShowHiddenApps(show: Boolean) {
-        prefs?.showHiddenApps = show
+        preferences.showHiddenApps = show
         _uiState.update { it.copy(showHiddenApps = show) }
     }
 
     fun pinApp(packageName: String) {
-        val preferences = prefs ?: return
         val currentPinned = preferences.pinnedPackages.toMutableList()
         if (!currentPinned.contains(packageName)) {
             currentPinned.add(packageName)
@@ -1781,7 +1925,6 @@ class LauncherViewModel(
     }
 
     fun unpinApp(packageName: String) {
-        val preferences = prefs ?: return
         val currentPinned = preferences.pinnedPackages.toMutableList()
         if (currentPinned.remove(packageName)) {
             preferences.pinnedPackages = currentPinned
@@ -1791,7 +1934,6 @@ class LauncherViewModel(
     }
 
     fun hideApp(packageName: String) {
-        val preferences = prefs ?: return
         val currentHidden = preferences.hiddenPackages.toMutableSet()
         if (currentHidden.add(packageName)) {
             preferences.hiddenPackages = currentHidden
@@ -1801,7 +1943,6 @@ class LauncherViewModel(
     }
 
     fun unhideApp(packageName: String) {
-        val preferences = prefs ?: return
         val currentHidden = preferences.hiddenPackages.toMutableSet()
         if (currentHidden.remove(packageName)) {
             preferences.hiddenPackages = currentHidden
@@ -1856,7 +1997,6 @@ class LauncherViewModel(
 
     private fun refreshAppsList() {
         val ctx = appContext ?: return
-        val preferences = prefs ?: return
         refreshAppsJob?.cancel()
         refreshAppsJob = viewModelScope.launch(Dispatchers.IO) {
             preferences.awaitWrites()
@@ -1927,8 +2067,8 @@ class LauncherViewModel(
             JellyfinPlaystateCommand.FAST_FORWARD -> playerManager.seekBy(10_000L)
             JellyfinPlaystateCommand.REWIND -> playerManager.seekBy(-10_000L)
             JellyfinPlaystateCommand.STOP -> {
-                val posMs = playerManager.positionState.value.currentPositionMs
-                val durMs = playerManager.state.value.durationMs
+                val posMs = playerManager.currentPositionMs()
+                val durMs = playerManager.currentDurationMs()
                 closePlayer(posMs, durMs)
             }
         }
