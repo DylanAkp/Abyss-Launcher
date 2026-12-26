@@ -150,6 +150,7 @@ fun MediaRow(
                 contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val anchorIndex = rowState.firstVisibleItemIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
                 itemsIndexed(
                     items = items,
                     key = { _, it -> it.id },
@@ -163,7 +164,7 @@ fun MediaRow(
 
                     MediaPosterCard(
                         item = item,
-                        focusRequester = if (index == 0) firstItemFocusRequester else null,
+                        focusRequester = if (index == anchorIndex) firstItemFocusRequester else null,
                         onNavigateUp = onNavigateUp,
                         onClick = clickLambda,
                         onLongClick = longClickLambda,

@@ -11,6 +11,8 @@ import dev.dylanakp.abysstvlauncher.ui.components.AppUpdateModal
 import dev.dylanakp.abysstvlauncher.ui.components.MediaContextMenu
 import dev.dylanakp.abysstvlauncher.ui.components.MediaDetailModal
 import dev.dylanakp.abysstvlauncher.ui.components.SettingsDrawer
+import dev.dylanakp.abysstvlauncher.ui.focus.FocusSlotHolder
+import dev.dylanakp.abysstvlauncher.ui.focus.LocalFocusSlots
 
 @Composable
 fun MainOverlays(
@@ -19,6 +21,8 @@ fun MainOverlays(
     context: Context,
     playMediaItem: (MediaItem) -> Unit
 ) {
+    val focusSlots = LocalFocusSlots.current
+
     AppContextMenu(
         app = state.selectedAppForMenu,
         onDismiss = { viewModel.closeAppContextMenu() },
@@ -56,13 +60,15 @@ fun MainOverlays(
 
     MediaDetailModal(
         item = state.selectedMediaForDetails,
-        isSeerConfigured = state.seerConfig.isConfigured,
+        isSeerConfigured = state.seerConfig.isConnected,
+        seerSeasons = state.selectedMediaSeerSeasons,
+        isLoadingSeerSeasons = state.isLoadingSeerSeasons,
         onDismiss = { viewModel.closeMediaDetails() },
         onPlay = { item ->
             viewModel.closeMediaDetails()
             playMediaItem(item)
         },
-        onRequestOnSeer = { item -> viewModel.requestMediaOnSeer(item) }
+        onRequestOnSeer = { item, seasons -> viewModel.requestMediaOnSeer(item, seasons) }
     )
 
     SettingsDrawer(
@@ -92,6 +98,7 @@ fun MainOverlays(
         onUpdateWeatherCity = { viewModel.setWeatherCity(it) },
         onSelectTemperatureUnit = { viewModel.setTemperatureUnit(it) },
         isCheckingUpdates = state.isCheckingUpdates,
+        hasOverlayAbove = state.pendingUpdate != null,
         onCheckForUpdates = { viewModel.checkForUpdates(silent = false) }
     )
 
@@ -100,6 +107,11 @@ fun MainOverlays(
         isDownloading = state.isDownloadingUpdate,
         downloadProgress = state.updateDownloadProgress,
         errorMessage = state.updateError,
+        restoreFocusTo = if (state.isSettingsDrawerOpen) {
+            focusSlots.requester(FocusSlotHolder.SETTINGS_UPDATE_BTN)
+        } else {
+            focusSlots.requester(FocusSlotHolder.TOP_BAR)
+        },
         onDismiss = { viewModel.dismissUpdate() },
         onUpdate = { viewModel.downloadAndInstallUpdate(context) }
     )

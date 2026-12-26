@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,6 +87,7 @@ fun AbyssSearchScreen(
     apps: List<TvAppInfo>,
     searchResults: List<MediaItem> = emptyList(),
     isSearching: Boolean = false,
+    isSeerConfigured: Boolean = false,
     searchHistory: List<String> = emptyList(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit = {},
@@ -145,16 +148,16 @@ fun AbyssSearchScreen(
 
     val matchedMovies = remember(searchResults, trimmedQuery) {
         if (trimmedQuery.isBlank()) emptyList()
-        else searchResults.filter { it.category == MediaCategory.MOVIE }
+        else searchResults.filter { it.category == MediaCategory.MOVIE && !it.id.startsWith("seer_") }
     }
 
     val matchedSeries = remember(searchResults, trimmedQuery) {
         if (trimmedQuery.isBlank()) emptyList()
-        else searchResults.filter { it.category == MediaCategory.SERIES }
+        else searchResults.filter { it.category == MediaCategory.SERIES && !it.id.startsWith("seer_") }
     }
 
-    val matchedSeer = remember(searchResults, trimmedQuery) {
-        if (trimmedQuery.isBlank()) emptyList()
+    val matchedSeer = remember(searchResults, trimmedQuery, isSeerConfigured) {
+        if (!isSeerConfigured || trimmedQuery.isBlank()) emptyList()
         else searchResults.filter { it.category == MediaCategory.SEER_REQUEST || it.id.startsWith("seer_") }
     }
 
@@ -263,9 +266,19 @@ fun AbyssSearchScreen(
                             }
                             .onFocusChanged {
                                 isInputFocused = it.isFocused
-                                if (it.isFocused) {
-                                    showKeyboard()
-                                }
+                            }
+                            .onPreviewKeyEvent { ev ->
+                                if (ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                    when (ev.nativeKeyEvent.keyCode) {
+                                        KeyEvent.KEYCODE_DPAD_CENTER,
+                                        KeyEvent.KEYCODE_ENTER,
+                                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                            showKeyboard()
+                                            false
+                                        }
+                                        else -> false
+                                    }
+                                } else false
                             }
                             .dpadNavigation(
                                 onUp = {
@@ -280,7 +293,10 @@ fun AbyssSearchScreen(
                         decorationBox = { innerTextField ->
                             if (query.isEmpty()) {
                                 Text(
-                                    text = stringResource(R.string.search_placeholder),
+                                    text = stringResource(
+                                        if (isSeerConfigured) R.string.search_placeholder
+                                        else R.string.search_placeholder_no_seer
+                                    ),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                                     color = AbyssTextSecondary
                                 )
@@ -426,7 +442,10 @@ fun AbyssSearchScreen(
                                             queryText = h,
                                             focusRequester = if (isTop && idx == 0) firstResultFocusRequester else null,
                                             onNavigateUp = if (isTop) navigateBackToSearchInput else null,
-                                            onClick = { onSelectSearchHistory(h) },
+                                            onClick = {
+                                                onSelectSearchHistory(h)
+                                                searchInputFocusRequester.safeRequestFocus()
+                                            },
                                             onRemove = { onRemoveSearchHistoryItem(h) }
                                         )
                                     }
@@ -470,6 +489,30 @@ fun AbyssSearchScreen(
                                 onItemFocused = {}
                             )
                         }
+                    }
+                }
+            } else if (isSearching && totalResultsCount == 0) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.search_loading),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
+                            ),
+                            color = AbyssTextSecondary
+                        )
                     }
                 }
             } else if (totalResultsCount == 0) {

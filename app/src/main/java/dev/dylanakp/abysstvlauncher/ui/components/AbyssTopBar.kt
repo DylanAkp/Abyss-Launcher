@@ -25,7 +25,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +48,7 @@ import dev.dylanakp.abysstvlauncher.model.TemperatureUnit
 import dev.dylanakp.abysstvlauncher.theme.AbyssTextPrimary
 import dev.dylanakp.abysstvlauncher.theme.AbyssTextSecondary
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -72,6 +75,7 @@ fun AbyssTopBar(
     activeTabRequester: FocusRequester? = null,
     onNavigateDown: (() -> Boolean)? = null
 ) {
+    val coroutineScope = rememberCoroutineScope()
     var pendingFocusTab by remember { mutableStateOf<AbyssNavTab?>(null) }
     val visualActiveTab = pendingFocusTab ?: selectedTab
     LaunchedEffect(pendingFocusTab) {
@@ -81,6 +85,23 @@ fun AbyssTopBar(
             onSelectTab(target)
         }
         pendingFocusTab = null
+    }
+
+    val handleTabNavigateDown: () -> Boolean = {
+        val pending = pendingFocusTab
+        if (pending != null && pending != selectedTab) {
+            pendingFocusTab = null
+            onSelectTab(pending)
+            coroutineScope.launch {
+                withFrameNanos { }
+                withFrameNanos { }
+                onNavigateDown?.invoke()
+            }
+            true
+        } else {
+            pendingFocusTab = null
+            onNavigateDown?.invoke() ?: false
+        }
     }
 
     Box(
@@ -129,13 +150,7 @@ fun AbyssTopBar(
                         label = label,
                         isSelected = isSelected,
                         focusRequester = if (!isSearchActive && selectedTab == tab) activeTabRequester else null,
-                        onNavigateDown = {
-                            if (pendingFocusTab != null && pendingFocusTab != selectedTab) {
-                                onSelectTab(pendingFocusTab!!)
-                            }
-                            pendingFocusTab = null
-                            onNavigateDown?.invoke() ?: false
-                        },
+                        onNavigateDown = handleTabNavigateDown,
                         onFocused = {
                             pendingFocusTab = if (selectedTab != tab) tab else null
                         },
@@ -165,13 +180,7 @@ fun AbyssTopBar(
                         contentDescription = stringResource(R.string.nav_discover),
                         isSelected = isDiscoverSelected,
                         focusRequester = if (!isSearchActive && selectedTab == AbyssNavTab.DISCOVER) activeTabRequester else null,
-                        onNavigateDown = {
-                            if (pendingFocusTab != null && pendingFocusTab != selectedTab) {
-                                onSelectTab(pendingFocusTab!!)
-                            }
-                            pendingFocusTab = null
-                            onNavigateDown?.invoke() ?: false
-                        },
+                        onNavigateDown = handleTabNavigateDown,
                         onFocused = {
                             pendingFocusTab = if (selectedTab != AbyssNavTab.DISCOVER) AbyssNavTab.DISCOVER else null
                         },

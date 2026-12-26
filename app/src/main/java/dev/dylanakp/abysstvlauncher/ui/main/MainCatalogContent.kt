@@ -79,7 +79,7 @@ fun MainCatalogContent(
     val topHomeRowKey = remember(
         state.pinnedApps.isNotEmpty(),
         continueWatchingFiltered.isNotEmpty(),
-        state.seerConfig.isConfigured,
+        state.seerConfig.isConnected,
         state.seerRequests.isNotEmpty(),
         state.homeMovies.isNotEmpty(),
         state.homeSeries.isNotEmpty(),
@@ -88,10 +88,10 @@ fun MainCatalogContent(
         when {
             state.pinnedApps.isNotEmpty() -> "favoriteAppsRow"
             continueWatchingFiltered.isNotEmpty() -> "continueWatchingRow"
-            state.seerConfig.isConfigured && state.seerRequests.isNotEmpty() -> "homeSeerRequestsRow"
+            state.seerConfig.isConnected && state.seerRequests.isNotEmpty() -> "homeSeerRequestsRow"
             state.homeMovies.isNotEmpty() -> "homeMoviesRow"
             state.homeSeries.isNotEmpty() -> "homeSeriesRow"
-            state.seerConfig.isConfigured && state.seerTrending.isNotEmpty() -> "homeSeerTrendingRow"
+            state.seerConfig.isConnected && state.seerTrending.isNotEmpty() -> "homeSeerTrendingRow"
             else -> ""
         }
     }
@@ -167,9 +167,9 @@ fun MainCatalogContent(
         if (mainListState.firstVisibleItemIndex > 0 || mainListState.firstVisibleItemScrollOffset > 0) {
             coroutineScope.launch {
                 mainListState.animateScrollToItem(0, 0)
-                if (state.activeHeroItem != null) {
-                    androidx.compose.runtime.withFrameNanos { }
-                    heroPlayFocusRequester.safeRequestFocus()
+                androidx.compose.runtime.withFrameNanos { }
+                if (state.activeHeroItem == null || !heroPlayFocusRequester.safeRequestFocus()) {
+                    topBarFocusRequester.safeRequestFocus()
                 }
             }
             true
@@ -271,7 +271,7 @@ fun MainCatalogContent(
                     }
                 }
 
-                if (state.seerConfig.isConfigured && state.seerRequests.isNotEmpty()) {
+                if (state.seerConfig.isConnected && state.seerRequests.isNotEmpty()) {
                     item(key = "homeSeerRequestsRow", contentType = "media_poster_row") {
                         val isTopRow = topHomeRowKey == "homeSeerRequestsRow"
                         MediaRow(
@@ -323,7 +323,7 @@ fun MainCatalogContent(
                     }
                 }
 
-                if (state.seerConfig.isConfigured && state.seerTrending.isNotEmpty()) {
+                if (state.seerConfig.isConnected && state.seerTrending.isNotEmpty()) {
                     item(key = "homeSeerTrendingRow", contentType = "media_poster_row") {
                         val isTopRow = topHomeRowKey == "homeSeerTrendingRow"
                         val title = stringResource(R.string.row_seer_trending)

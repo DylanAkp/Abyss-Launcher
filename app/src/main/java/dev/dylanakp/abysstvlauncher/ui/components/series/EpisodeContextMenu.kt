@@ -58,6 +58,7 @@ fun EpisodeContextMenu(
     seriesItem: MediaItem,
     isWatched: Boolean,
     onDismiss: () -> Unit,
+    restoreFocusTo: FocusRequester? = null,
     onSelectVersion: (() -> Unit)? = null,
     onToggleSingleWatched: () -> Unit,
     onMarkAllPreviousWatched: () -> Unit,
@@ -71,7 +72,7 @@ fun EpisodeContextMenu(
     AbyssModalHost(
         onDismiss = onDismiss,
         initialFocusRequester = initialFocusRequester,
-        restoreFocusTo = LocalFocusSlots.current.requester(FocusSlotHolder.FIRST_CONTENT),
+        restoreFocusTo = restoreFocusTo,
         scrimColor = Color(0xA6000000),
         modifier = Modifier.onPreviewKeyEvent { event ->
             val native = event.nativeKeyEvent

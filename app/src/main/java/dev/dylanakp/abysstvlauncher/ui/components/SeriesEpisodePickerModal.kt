@@ -169,12 +169,13 @@ fun SeriesDetailScreen(
     onMarkEpisodesWatched: ((List<SeriesEpisode>, SeriesEpisode) -> Unit)? = null,
     onToggleSingleEpisodeWatched: ((List<SeriesEpisode>, SeriesEpisode) -> Unit)? = null,
     onMarkEpisodesUnwatchedFrom: ((List<SeriesEpisode>, SeriesEpisode) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCovered: Boolean = false
 ) {
     var episodeForMenu by remember { mutableStateOf<SeriesEpisode?>(null) }
     var episodeForVersionPicker by remember { mutableStateOf<SeriesEpisode?>(null) }
 
-    BackHandler {
+    BackHandler(enabled = !isCovered) {
         if (episodeForVersionPicker != null) {
             episodeForVersionPicker = null
         } else if (episodeForMenu != null) {
@@ -189,15 +190,8 @@ fun SeriesDetailScreen(
     val seasons = seriesDetails?.seasons.orEmpty()
     val seriesResumeEntry = playbackHistory[seriesItem.id]
 
-    var selectedSeasonIndex by remember(seriesItem.id) {
-        val initialIdx = if (seriesResumeEntry != null && seasons.isNotEmpty()) {
-            seasons.indexOfFirst { it.seasonNumber == seriesResumeEntry.seasonNumber }.coerceAtLeast(0)
-        } else 0
-        mutableIntStateOf(initialIdx)
-    }
-
-    val currentSeason = seasons.getOrNull(selectedSeasonIndex.coerceIn(0, (seasons.size - 1).coerceAtLeast(0)))
-    val episodes = currentSeason?.episodes.orEmpty()
+    var selectedSeasonIndex by remember(seriesItem.id) { mutableIntStateOf(0) }
+    var hasInitializedSeason by remember(seriesItem.id) { mutableStateOf(false) }
 
     // Helper to get unified progress combining local database history and server (Jellyfin) progress
     fun getEpisodeProgress(ep: SeriesEpisode): Float =
@@ -210,6 +204,20 @@ fun SeriesDetailScreen(
     val resumeTargetEpisode: Triple<SeriesEpisode, Long, Boolean>? = remember(seriesDetails, playbackHistory) {
         resolveSeriesResumeTarget(seasons, seriesResumeEntry, playbackHistory)
     }
+
+    LaunchedEffect(seriesItem.id, seasons.size, resumeTargetEpisode?.first?.seasonNumber) {
+        if (!hasInitializedSeason && seasons.isNotEmpty()) {
+            val targetSeasonNum = resumeTargetEpisode?.first?.seasonNumber ?: seriesResumeEntry?.seasonNumber
+            val idx = if (targetSeasonNum != null) {
+                seasons.indexOfFirst { it.seasonNumber == targetSeasonNum }.coerceAtLeast(0)
+            } else 0
+            selectedSeasonIndex = idx
+            hasInitializedSeason = true
+        }
+    }
+
+    val currentSeason = seasons.getOrNull(selectedSeasonIndex.coerceIn(0, (seasons.size - 1).coerceAtLeast(0)))
+    val episodes = currentSeason?.episodes.orEmpty()
 
     val allEpisodes = remember(seasons) { seasons.flatMap { it.episodes } }
 
@@ -228,16 +236,29 @@ fun SeriesDetailScreen(
         }
     }
 
-    LaunchedEffect(seriesItem.id, isLoading) {
-        if (isLoading) return@LaunchedEffect
-        withFrameNanos { }
-        continueButtonRequester.safeRequestFocus()
+    LaunchedEffect(seriesItem.id, isLoading, isCovered) {
+        if (isLoading || isCovered) return@LaunchedEffect
+        for (attempt in 0 until 3) {
+            withFrameNanos { }
+            if (continueButtonRequester.safeRequestFocus()) break
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(AbyssVoid)
+            .focusProperties {
+                onEnter = {
+                    if (isCovered) cancelFocusChange()
+                }
+                onExit = {
+                    if (!isCovered && episodeForMenu == null && episodeForVersionPicker == null) {
+                        cancelFocusChange()
+                    }
+                }
+            }
+            .focusGroup()
     ) {
         LazyColumn(
             state = pageListState,
@@ -601,6 +622,7 @@ fun SeriesDetailScreen(
             episode = episodeForMenu,
             seriesItem = seriesItem,
             isWatched = (episodeForMenu?.let { getEpisodeProgress(it) } ?: 0f) >= 0.95f,
+            restoreFocusTo = continueButtonRequester,
             onDismiss = { episodeForMenu = null },
             onSelectVersion = if ((episodeForMenu?.versions?.size ?: 0) > 1) {
                 {
@@ -633,6 +655,7 @@ fun SeriesDetailScreen(
         if (versionTarget != null && versionTarget.versions.size > 1) {
             EpisodeVersionPickerDialog(
                 episode = versionTarget,
+                restoreFocusTo = continueButtonRequester,
                 onDismiss = { episodeForVersionPicker = null },
                 onSelectVersion = { versionId ->
                     onSelectEpisodeVersion?.invoke(versionTarget.id, versionId)
@@ -646,21 +669,17 @@ fun SeriesDetailScreen(
 @Composable
 private fun EpisodeVersionPickerDialog(
     episode: SeriesEpisode,
+    restoreFocusTo: FocusRequester,
     onDismiss: () -> Unit,
     onSelectVersion: (String) -> Unit
 ) {
     val firstRequester = remember { FocusRequester() }
     val selectedId = episode.selectedVersionId ?: episode.versions.firstOrNull()?.id
 
-    LaunchedEffect(episode.id) {
-        withFrameNanos { }
-        firstRequester.safeRequestFocus()
-    }
-
     AbyssModalHost(
         onDismiss = onDismiss,
         initialFocusRequester = firstRequester,
-        restoreFocusTo = LocalFocusSlots.current.requester(FocusSlotHolder.FIRST_CONTENT),
+        restoreFocusTo = restoreFocusTo,
         scrimColor = Color(0xA6000000)
     ) {
         Column(

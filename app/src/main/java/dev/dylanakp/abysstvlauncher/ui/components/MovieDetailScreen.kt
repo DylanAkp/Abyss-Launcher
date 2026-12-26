@@ -3,6 +3,8 @@ package dev.dylanakp.abysstvlauncher.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,11 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontStyle
@@ -61,6 +65,7 @@ import dev.dylanakp.abysstvlauncher.ui.focus.FocusSlotHolder
 import dev.dylanakp.abysstvlauncher.ui.focus.LocalFocusSlots
 import dev.dylanakp.abysstvlauncher.ui.focus.safeRequestFocus
 import dev.dylanakp.abysstvlauncher.ui.focus.tvClickable
+import dev.dylanakp.abysstvlauncher.ui.player.formatDurationMs
 
 @Composable
 fun MovieDetailScreen(
@@ -72,11 +77,12 @@ fun MovieDetailScreen(
     onPlayMovie: (MediaItem, String?) -> Unit,
     onPlayTrailer: (String) -> Unit,
     onSelectVersion: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCovered: Boolean = false
 ) {
     var showVersionMenu by remember { mutableStateOf(false) }
 
-    BackHandler {
+    BackHandler(enabled = !isCovered) {
         if (showVersionMenu) {
             showVersionMenu = false
         } else {
@@ -87,7 +93,8 @@ fun MovieDetailScreen(
     val playButtonRequester = remember { FocusRequester() }
     val versionMenuFirstItemRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(movieItem.id, isCovered) {
+        if (isCovered) return@LaunchedEffect
         for (attempt in 0 until 3) {
             withFrameNanos { }
             if (playButtonRequester.safeRequestFocus()) break
@@ -100,16 +107,22 @@ fun MovieDetailScreen(
     val historyEntry = playbackHistory[movieItem.id]
     val hasSavedPos = historyEntry != null && historyEntry.progressPercent < 0.95f && historyEntry.positionMs > 15_000L
     val resumeTimeStr = historyEntry?.takeIf { hasSavedPos }?.let { entry ->
-        val totalSec = entry.positionMs / 1000L
-        val min = totalSec / 60L
-        val sec = totalSec % 60L
-        String.format(java.util.Locale.US, "%02d:%02d", min, sec)
+        formatDurationMs(entry.positionMs)
     }.orEmpty()
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(AbyssVoid)
+            .focusProperties {
+                onEnter = {
+                    if (isCovered) cancelFocusChange()
+                }
+                onExit = {
+                    if (!isCovered && !showVersionMenu) cancelFocusChange()
+                }
+            }
+            .focusGroup()
     ) {
         // 1. FULL-BLEED BANNER IN THE BACKGROUND
         HeroBackdropArtwork(
@@ -254,28 +267,33 @@ fun MovieDetailScreen(
                         stringResource(R.string.cta_play_stream)
                     }
 
-                    if (versions.size > 1) {
-                        Row(
-                            modifier = Modifier.height(IntrinsicSize.Max),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            MovieActionButton(
-                                label = playLabel,
-                                icon = AbyssIconType.PLAY,
-                                isPrimary = true,
-                                focusRequester = playButtonRequester,
-                                shape = RoundedCornerShape(
+                    val hasMultipleVersions = versions.size > 1
+                    Row(
+                        modifier = Modifier.height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MovieActionButton(
+                            label = playLabel,
+                            icon = AbyssIconType.PLAY,
+                            isPrimary = true,
+                            focusRequester = playButtonRequester,
+                            shape = if (hasMultipleVersions) {
+                                RoundedCornerShape(
                                     topStart = 24.dp,
                                     bottomStart = 24.dp,
                                     topEnd = 0.dp,
                                     bottomEnd = 0.dp
-                                ),
-                                modifier = Modifier.fillMaxHeight(),
-                                onClick = {
-                                    onPlayMovie(movieItem, selectedVersion?.id)
-                                }
-                            )
+                                )
+                            } else {
+                                RoundedCornerShape(50)
+                            },
+                            modifier = Modifier.fillMaxHeight(),
+                            onClick = {
+                                onPlayMovie(movieItem, selectedVersion?.id)
+                            }
+                        )
+                        if (hasMultipleVersions) {
                             MovieActionButton(
                                 label = null,
                                 icon = AbyssIconType.CHEVRON_DOWN,
@@ -291,16 +309,6 @@ fun MovieDetailScreen(
                                 onClick = { showVersionMenu = true }
                             )
                         }
-                    } else {
-                        MovieActionButton(
-                            label = playLabel,
-                            icon = AbyssIconType.PLAY,
-                            isPrimary = true,
-                            focusRequester = playButtonRequester,
-                            onClick = {
-                                onPlayMovie(movieItem, selectedVersion?.id)
-                            }
-                        )
                     }
 
                     // 2. Play Trailer Button (Concise label, strictly R.string.cta_trailer)
@@ -337,7 +345,7 @@ fun MovieDetailScreen(
             AbyssModalHost(
                 onDismiss = { showVersionMenu = false },
                 initialFocusRequester = versionMenuFirstItemRequester,
-                restoreFocusTo = LocalFocusSlots.current.requester(FocusSlotHolder.HERO_PLAY),
+                restoreFocusTo = playButtonRequester,
                 scrimColor = Color(0xD9000000),
                 contentAlignment = Alignment.Center
             ) {
@@ -351,7 +359,7 @@ fun MovieDetailScreen(
                         .clip(RoundedCornerShape(20.dp))
                         .background(AbyssSurfaceGlassElevated)
                         .border(1.dp, AbyssBorderHairline, RoundedCornerShape(20.dp))
-                        .tvClickable(isBusy = true, onFocused = {}) { }
+                        .pointerInput(Unit) { detectTapGestures { } }
                         .padding(24.dp)
                 ) {
                     Column(

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import dev.dylanakp.abysstvlauncher.R
+import dev.dylanakp.abysstvlauncher.data.SeerSeasonInfo
 import dev.dylanakp.abysstvlauncher.model.MediaCategory
 import dev.dylanakp.abysstvlauncher.model.MediaItem
 import dev.dylanakp.abysstvlauncher.model.SeerMediaStatus
@@ -55,9 +61,11 @@ import dev.dylanakp.abysstvlauncher.ui.focus.tvClickable
 fun MediaDetailModal(
     item: MediaItem?,
     isSeerConfigured: Boolean = false,
+    seerSeasons: List<SeerSeasonInfo> = emptyList(),
+    isLoadingSeerSeasons: Boolean = false,
     onDismiss: () -> Unit,
     onPlay: (MediaItem) -> Unit,
-    onRequestOnSeer: ((MediaItem) -> Unit)? = null
+    onRequestOnSeer: ((MediaItem, List<Int>?) -> Unit)? = null
 ) {
     if (item == null) return
 
@@ -65,6 +73,14 @@ fun MediaDetailModal(
 
     val isAvailable = item.streamUrl.isNotBlank() || item.jellyfinId.isNotBlank() || (isSeerConfigured && item.seerStatus == SeerMediaStatus.AVAILABLE)
     val canRequest = isSeerConfigured && !isAvailable && item.tmdbId != null && item.seerStatus != SeerMediaStatus.PROCESSING && item.seerStatus != SeerMediaStatus.PENDING_APPROVAL
+    val isTvRequestable = canRequest && item.category == MediaCategory.SERIES
+    val requestableSeasonNums = remember(seerSeasons) {
+        seerSeasons.filter { it.isRequestable }.map { it.seasonNumber }
+    }
+    var selectedSeasons by remember(item.id, requestableSeasonNums) {
+        mutableStateOf(requestableSeasonNums.toSet())
+    }
+    val allRequestableSelected = requestableSeasonNums.isNotEmpty() && selectedSeasons.size == requestableSeasonNums.size
 
     AbyssModalHost(
         onDismiss = onDismiss,
@@ -209,8 +225,95 @@ fun MediaDetailModal(
                                     lineHeight = 17.sp
                                 ),
                                 color = AbyssTextSecondary,
-                                maxLines = if (isSeerConfigured && (item.seerStatus == SeerMediaStatus.PROCESSING || item.downloadProgress != null)) 3 else 5
+                                maxLines = when {
+                                    isSeerConfigured && (item.seerStatus == SeerMediaStatus.PROCESSING || item.downloadProgress != null) -> 3
+                                    isTvRequestable && (isLoadingSeerSeasons || seerSeasons.isNotEmpty()) -> 3
+                                    else -> 5
+                                }
                             )
+
+                            // Seer TV Season Picker
+                            if (isTvRequestable && (isLoadingSeerSeasons || seerSeasons.isNotEmpty())) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.seer_select_seasons_label),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = AbyssTextSecondary
+                                    )
+                                    if (isLoadingSeerSeasons) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = Color(0xFFC4B5FD),
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.seer_loading_seasons),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AbyssTextSecondary
+                                            )
+                                        }
+                                    } else {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (requestableSeasonNums.size > 1) {
+                                                item(key = "season_all") {
+                                                    SeerSeasonChip(
+                                                        label = stringResource(R.string.seer_all_seasons),
+                                                        isSelected = allRequestableSelected,
+                                                        enabled = true,
+                                                        statusDotColor = null,
+                                                        onClick = {
+                                                            selectedSeasons = if (allRequestableSelected) {
+                                                                emptySet()
+                                                            } else {
+                                                                requestableSeasonNums.toSet()
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            items(
+                                                items = seerSeasons,
+                                                key = { s -> "season_${s.seasonNumber}" }
+                                            ) { season ->
+                                                val isPicked = selectedSeasons.contains(season.seasonNumber)
+                                                val dotColor = when (season.status) {
+                                                    SeerMediaStatus.AVAILABLE -> Color(0xFF6EE7B7)
+                                                    SeerMediaStatus.PROCESSING -> Color(0xFF67E8F9)
+                                                    SeerMediaStatus.PENDING_APPROVAL -> Color(0xFFFCD34D)
+                                                    SeerMediaStatus.PARTIALLY_AVAILABLE -> Color(0xFF93C5FD)
+                                                    SeerMediaStatus.UNKNOWN -> null
+                                                }
+                                                SeerSeasonChip(
+                                                    label = "S${season.seasonNumber}",
+                                                    isSelected = isPicked,
+                                                    enabled = season.isRequestable,
+                                                    statusDotColor = dotColor,
+                                                    onClick = {
+                                                        if (season.isRequestable) {
+                                                            selectedSeasons = if (isPicked) {
+                                                                selectedSeasons - season.seasonNumber
+                                                            } else {
+                                                                selectedSeasons + season.seasonNumber
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             // Active Seer Download Telemetry
                             if (isSeerConfigured && (item.seerStatus == SeerMediaStatus.PROCESSING || item.downloadProgress != null)) {
@@ -310,12 +413,33 @@ fun MediaDetailModal(
                                     onClick = { onPlay(item) }
                                 )
                             } else if (canRequest && onRequestOnSeer != null) {
+                                val requestLabel = when {
+                                    !isTvRequestable || seerSeasons.isEmpty() -> stringResource(R.string.cta_request_on_seer)
+                                    allRequestableSelected && requestableSeasonNums.size == seerSeasons.size ->
+                                        stringResource(R.string.seer_request_all_seasons)
+                                    selectedSeasons.size == 1 ->
+                                        stringResource(R.string.seer_request_one_season, selectedSeasons.first())
+                                    selectedSeasons.isNotEmpty() ->
+                                        stringResource(R.string.seer_request_n_seasons, selectedSeasons.size)
+                                    else -> stringResource(R.string.seer_request_all_seasons)
+                                }
                                 ModalActionButton(
-                                    label = stringResource(R.string.cta_request_on_seer),
+                                    label = requestLabel,
                                     icon = AbyssIconType.PLAY,
                                     isPrimary = true,
                                     focusRequester = primaryButtonRequester,
-                                    onClick = { onRequestOnSeer(item) }
+                                    onClick = {
+                                        val seasonsParam: List<Int>? = if (!isTvRequestable || seerSeasons.isEmpty()) {
+                                            null
+                                        } else if (selectedSeasons.isEmpty()) {
+                                            if (requestableSeasonNums.size == seerSeasons.size) null else requestableSeasonNums
+                                        } else if (selectedSeasons.size == seerSeasons.size) {
+                                            null
+                                        } else {
+                                            selectedSeasons.sorted()
+                                        }
+                                        onRequestOnSeer(item, seasonsParam)
+                                    }
                                 )
                             }
 
@@ -388,6 +512,80 @@ private fun ModalActionButton(
                     isPrimary -> Color(0xFFEDE9FE)
                     else -> AbyssTextPrimary
                 }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeerSeasonChip(
+    label: String,
+    isSelected: Boolean,
+    enabled: Boolean,
+    statusDotColor: Color?,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val bgColor = when {
+        isFocused -> Color.White
+        !enabled -> Color(0x14FFFFFF)
+        isSelected -> Color(0x447C5CFF)
+        else -> Color(0x1EFFFFFF)
+    }
+    val borderColor = when {
+        isFocused -> Color.White
+        isSelected && enabled -> Color(0x99C4B5FD)
+        else -> Color.Transparent
+    }
+    val textColor = when {
+        isFocused -> Color.Black
+        !enabled -> AbyssTextSecondary
+        isSelected -> Color(0xFFEDE9FE)
+        else -> AbyssTextPrimary
+    }
+
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                val s = if (isFocused) 1.06f else 1f
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(50))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(50))
+            .tvClickable(onFocused = { isFocused = it }, isBusy = !enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (statusDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(statusDotColor)
+                )
+            } else if (isSelected && enabled) {
+                AbyssIcon(
+                    type = AbyssIconType.CHECK,
+                    color = if (isFocused) Color.Black else Color(0xFFC4B5FD),
+                    size = 11.dp
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (isFocused || isSelected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 12.sp
+                ),
+                color = textColor,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

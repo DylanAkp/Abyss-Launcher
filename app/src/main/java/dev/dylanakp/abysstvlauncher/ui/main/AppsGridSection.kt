@@ -58,6 +58,7 @@ fun AppHorizontalRow(
             contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val anchorIndex = rowState.firstVisibleItemIndex.coerceIn(0, (apps.size - 1).coerceAtLeast(0))
             itemsIndexed(
                 items = apps,
                 key = { _, it -> it.packageName },
@@ -65,7 +66,7 @@ fun AppHorizontalRow(
             ) { index, app ->
                 AppCard(
                     app = app,
-                    focusRequester = if (index == 0) firstItemFocusRequester else null,
+                    focusRequester = if (index == anchorIndex) firstItemFocusRequester else null,
                     onNavigateUp = onNavigateUp,
                     onClick = { onAppClick(app) },
                     onLongClick = { onAppLongClick(app) }
@@ -104,6 +105,7 @@ fun AppsGridView(
             contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 72.dp, bottom = 40.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            val anchorIndex = gridState.firstVisibleItemIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
             itemsIndexed(
                 items = list,
                 key = { _, it -> it.packageName },
@@ -112,7 +114,7 @@ fun AppsGridView(
                 val isTopRow = index < columnsCount
                 AppCard(
                     app = app,
-                    focusRequester = if (index == 0) firstItemFocusRequester else null,
+                    focusRequester = if (index == anchorIndex) firstItemFocusRequester else null,
                     onNavigateUp = if (isTopRow) onNavigateUp else null,
                     onFocus = if (isTopRow) onTopRowFocused else null,
                     onClick = { onAppClick(app) },

@@ -118,7 +118,7 @@ fun AppContextMenu(
                             )
                         )
                     )
-                    .tvClickable(isBusy = true, onClick = {})
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .padding(22.dp)
             ) {
                 Column(

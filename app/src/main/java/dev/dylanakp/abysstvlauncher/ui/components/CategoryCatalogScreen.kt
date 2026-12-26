@@ -3,6 +3,7 @@ package dev.dylanakp.abysstvlauncher.ui.components
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -68,15 +71,17 @@ fun CategoryCatalogScreen(
     selection: CatalogSelection,
     onBack: () -> Unit,
     onItemClick: (MediaItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isCovered: Boolean = false
 ) {
-    BackHandler {
+    BackHandler(enabled = !isCovered) {
         onBack()
     }
 
     var filterQuery by remember { mutableStateOf("") }
     val firstItemFocusRequester = remember { FocusRequester() }
     val backButtonFocusRequester = remember { FocusRequester() }
+    val catalogGroupRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
     val filteredItems = remember(selection.items, filterQuery) {
@@ -92,15 +97,43 @@ fun CategoryCatalogScreen(
         }
     }
 
+    var wasCovered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        firstItemFocusRequester.safeRequestFocus()
+        if (!isCovered) {
+            firstItemFocusRequester.safeRequestFocus() || backButtonFocusRequester.safeRequestFocus()
+        }
+    }
+    LaunchedEffect(isCovered) {
+        if (isCovered) {
+            wasCovered = true
+        } else if (wasCovered) {
+            wasCovered = false
+            for (attempt in 0 until 3) {
+                withFrameNanos { }
+                if (catalogGroupRequester.restoreFocusedChild() ||
+                    firstItemFocusRequester.safeRequestFocus() ||
+                    backButtonFocusRequester.safeRequestFocus()
+                ) break
+            }
+        }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(AbyssVoid)
+            .focusProperties {
+                onEnter = {
+                    if (isCovered) cancelFocusChange()
+                }
+                onExit = {
+                    if (!isCovered) cancelFocusChange()
+                }
+            }
+            .focusRequester(catalogGroupRequester)
+            .focusRestorer(firstItemFocusRequester)
+            .focusGroup()
             .padding(horizontal = 32.dp, vertical = 20.dp)
     ) {
         // Header

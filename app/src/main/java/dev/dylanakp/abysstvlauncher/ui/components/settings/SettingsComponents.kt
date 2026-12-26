@@ -37,6 +37,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -137,7 +138,6 @@ fun SettingsGlassInputField(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(if (isFocused || isEditing) Color(0xFF313A47) else Color(0xFF16181D))
-                .padding(horizontal = 14.dp, vertical = 11.dp)
                 .tvClickable(onFocused = { isFocused = it }, isBusy = isEditing) { isEditing = true }
                 .onPreviewKeyEvent { event ->
                     if (isEditing || event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) {
@@ -153,11 +153,13 @@ fun SettingsGlassInputField(
                         else -> false
                     }
                 }
+                .padding(horizontal = 14.dp, vertical = 11.dp)
         ) {
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
                 enabled = isEditing,
+                cursorBrush = SolidColor(Color.White),
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(textFieldFocusRequester)

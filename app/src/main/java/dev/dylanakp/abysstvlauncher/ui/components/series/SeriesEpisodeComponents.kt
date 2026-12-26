@@ -298,7 +298,7 @@ fun DetailedEpisodeCard(
                                     .fillMaxHeight()
                                     .fillMaxWidth(effectiveProgress.coerceAtLeast(0.03f))
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (isFocused) Color(0xFFC7DBFF) else AbyssColorAccent)
+                                    .background(if (isFocused) Color(0xFF1A73E8) else AbyssColorAccent)
                             )
                         }
                         Text(
@@ -307,7 +307,7 @@ fun DetailedEpisodeCard(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp
                             ),
-                            color = if (isFocused) Color(0xFFC7DBFF) else AbyssColorAccent
+                            color = if (isFocused) Color(0xFF1A73E8) else AbyssColorAccent
                         )
                     }
                 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -59,7 +60,7 @@ fun TrackPreference.withAudioChoice(choice: String) =
     copy(audioLanguage = choice.ifBlank { null })
 
 fun TrackPreference.withSubtitleChoice(choice: String) = when (choice) {
-    "off" -> copy(subtitleLanguage = null, subtitleOff = true)
+    "off" -> copy(subtitleLanguage = null, subtitleOff = true, subtitleForced = null)
     else -> copy(
         subtitleLanguage = choice.removeSuffix("!").ifBlank { null },
         subtitleOff = false,
@@ -150,13 +151,15 @@ fun SettingsTrackPicker(
 ) {
     val firstItemRequester = remember { FocusRequester() }
     val closeRequester = remember { FocusRequester() }
+    val selectedIdx = options.indexOf(selected).coerceAtLeast(0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIdx)
     val title = stringResource(
         if (kind == TrackPickerKind.AUDIO) R.string.pref_audio_language_title else R.string.pref_subtitle_language_title
     )
 
     AbyssModalHost(
         onDismiss = onDismiss,
-        initialFocusRequester = firstItemRequester,
+        initialFocusRequester = if (options.isNotEmpty()) firstItemRequester else closeRequester,
         scrimColor = Color(0xD905060A),
         restoreFocusTo = restoreFocusTo
     ) {
@@ -180,29 +183,37 @@ fun SettingsTrackPicker(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = 18.sp),
                         color = Color.White
                     )
+                    var closeFocused by remember { mutableStateOf(false) }
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF1E2025))
+                            .background(if (closeFocused) Color.White else Color(0xFF1E2025))
                             .focusRequester(closeRequester)
-                            .onFocusChanged {}
+                            .onFocusChanged { closeFocused = it.isFocused }
                             .clickable { onDismiss() },
                         contentAlignment = Alignment.Center
                     ) {
-                        AbyssIcon(type = AbyssIconType.CLOSE, color = Color.White, size = 16.dp)
+                        AbyssIcon(
+                            type = AbyssIconType.CLOSE,
+                            color = if (closeFocused) Color(0xFF131314) else Color.White,
+                            size = 16.dp
+                        )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(options) { _, option ->
+                LazyColumn(
+                    state = listState,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(options) { idx, option ->
                         GoogleTvRadioRow(
                             title = trackLanguageLabel(option),
                             subtitle = "",
                             isSelected = option == selected,
-                            focusRequester = if (option == selected) firstItemRequester else null,
+                            focusRequester = if (idx == selectedIdx) firstItemRequester else null,
                             onClick = {
                                 onSelect(option)
                                 onDismiss()
