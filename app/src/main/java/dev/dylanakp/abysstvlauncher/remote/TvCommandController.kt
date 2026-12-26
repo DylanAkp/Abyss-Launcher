@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.media.AudioManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -24,10 +25,12 @@ import dev.dylanakp.abysstvlauncher.domain.repository.PlaybackHistoryRepository
 import dev.dylanakp.abysstvlauncher.model.MediaCategory
 import dev.dylanakp.abysstvlauncher.model.MediaItem
 import dev.dylanakp.abysstvlauncher.model.SeriesEpisode
+import dev.dylanakp.abysstvlauncher.model.activeAt
 import dev.dylanakp.abysstvlauncher.player.PlayerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.lang.ref.WeakReference
 import java.net.Inet4Address
@@ -58,6 +62,7 @@ class TvCommandController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val activeSseClients = AtomicInteger(0)
     private var pinIssuedAtMs = System.currentTimeMillis()
     private var pairLockedUntilMs = 0L
@@ -80,10 +85,31 @@ class TvCommandController(
     private var foregroundActivity: WeakReference<Activity>? = null
 
     @Volatile
+    private var isActivityWindowFocused: Boolean = false
+
+    @Volatile
     private var cachedApps: List<RemoteAppInfo>? = null
 
     @Volatile
     private var cachedCanRingRemote: Boolean? = null
+
+    @Volatile
+    private var isDreamingState: Boolean = false
+
+    @Volatile
+    private var lastSnapshotPositionMs: Long = -1L
+
+    @Volatile
+    private var lastSnapshotClockMs: Long = 0L
+
+    @Volatile
+    private var lastSnapshotStreamUrl: String? = null
+
+    @Volatile
+    private var lastNextEpisodeStreamUrl: String? = null
+
+    @Volatile
+    private var lastNextEpisodeRequestMs: Long = 0L
 
     private val _tvStateFlow = MutableStateFlow(TvRemoteState())
     val tvStateFlow: StateFlow<TvRemoteState> = _tvStateFlow.asStateFlow()
@@ -103,6 +129,24 @@ class TvCommandController(
             }
         }, pkgFilter)
 
+        val powerFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_DREAMING_STARTED)
+            addAction(Intent.ACTION_DREAMING_STOPPED)
+        }
+        context.registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_DREAMING_STARTED -> isDreamingState = true
+                    Intent.ACTION_DREAMING_STOPPED,
+                    Intent.ACTION_SCREEN_ON,
+                    Intent.ACTION_SCREEN_OFF -> isDreamingState = false
+                }
+                refreshState()
+            }
+        }, powerFilter)
+
         scope.launch {
             for ((key, longPress) in keyChannel) {
                 dispatchKeyInternal(key, longPress)
@@ -113,11 +157,44 @@ class TvCommandController(
             combine(
                 playerManager.state,
                 playerManager.currentSession,
-                RemoteMediaListenerService.externalMedia
-            ) { _, _, _ -> Unit }
+                RemoteMediaListenerService.externalMedia,
+                RemoteAccessibilityService.isConnected,
+                RemoteMediaListenerService.isConnected
+            ) { _, _, _, _, _ -> Unit }
                 .collect {
                     refreshStateInternal()
                 }
+        }
+        scope.launch {
+            preferences.languageFlow.collect {
+                refreshStateInternal()
+            }
+        }
+        scope.launch {
+            playerManager.positionState.collect { posState ->
+                val session = playerManager.currentSession.value ?: return@collect
+                val pState = playerManager.state.value
+                val currentSkip = session.skipSegments
+                    .activeAt(posState.currentPositionMs, pState.durationMs)
+                    ?.let(RemotePairingAndKeyHelper::toRemoteSkipSegment)
+                val publishedSkip = _tvStateFlow.value.nowPlaying?.activeSkipSegment
+                val now = SystemClock.elapsedRealtime()
+                val streamChanged = session.streamUrl != lastSnapshotStreamUrl
+                val skipChanged = currentSkip != publishedSkip
+                val elapsed = if (lastSnapshotClockMs > 0L) (now - lastSnapshotClockMs).coerceAtLeast(0L) else 0L
+                val expectedPos = if (pState.isPlaying && lastSnapshotPositionMs >= 0L) {
+                    lastSnapshotPositionMs + elapsed
+                } else {
+                    lastSnapshotPositionMs
+                }
+                val seekDetected = lastSnapshotPositionMs >= 0L &&
+                    kotlin.math.abs(posState.currentPositionMs - expectedPos) > POSITION_JUMP_THRESHOLD_MS
+                val periodicSync = activeSseClients.get() > 0 && elapsed >= PROGRESS_SYNC_INTERVAL_MS
+
+                if (streamChanged || skipChanged || seekDetected || periodicSync) {
+                    refreshStateInternal()
+                }
+            }
         }
     }
 
@@ -129,13 +206,25 @@ class TvCommandController(
 
     fun attachActivity(activity: Activity) {
         foregroundActivity = WeakReference(activity)
+        isActivityWindowFocused = true
         refreshState()
+    }
+
+    fun onActivityFocusChanged(activity: Activity, hasFocus: Boolean) {
+        if (foregroundActivity?.get() === activity) {
+            isActivityWindowFocused = hasFocus
+        }
     }
 
     fun detachActivity(activity: Activity) {
         if (foregroundActivity?.get() === activity) {
             foregroundActivity = null
+            isActivityWindowFocused = false
         }
+    }
+
+    suspend fun awaitReady() {
+        preferences.awaitLoaded()
     }
 
     fun getPairingPin(): String {
@@ -232,27 +321,57 @@ class TvCommandController(
         val ext = RemoteMediaListenerService.externalMedia.value
 
         val nowPlaying = when {
-            session != null -> NowPlayingState(
-                isPlaying = pState.isPlaying,
-                title = session.title,
-                subtitle = session.subtitle,
-                sourceApp = "Abyss Player",
-                artworkUrl = session.mediaItem.posterUrl.ifBlank { session.mediaItem.backdropUrl }.ifBlank { null },
-                positionMs = playerManager.positionState.value.currentPositionMs,
-                durationMs = pState.durationMs,
-                isInternalPlayer = true
-            )
-            ext != null -> NowPlayingState(
-                isPlaying = ext.isPlaying,
-                title = ext.title,
-                subtitle = ext.subtitle,
-                sourceApp = ext.sourceApp,
-                artworkUrl = null,
-                positionMs = ext.positionMs,
-                durationMs = ext.durationMs,
-                isInternalPlayer = false
-            )
-            else -> null
+            session != null -> {
+                val posMs = playerManager.positionState.value.currentPositionMs
+                val durMs = pState.durationMs
+                val activeSkip = session.skipSegments
+                    .activeAt(posMs, durMs)
+                    ?.let(RemotePairingAndKeyHelper::toRemoteSkipSegment)
+                lastSnapshotPositionMs = posMs
+                lastSnapshotClockMs = SystemClock.elapsedRealtime()
+                lastSnapshotStreamUrl = session.streamUrl
+                NowPlayingState(
+                    isPlaying = pState.isPlaying,
+                    title = session.title,
+                    subtitle = session.subtitle,
+                    sourceApp = "Abyss Player",
+                    artworkUrl = session.mediaItem.posterUrl.ifBlank { session.mediaItem.backdropUrl }.ifBlank { null },
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    isInternalPlayer = true,
+                    activeSkipSegment = activeSkip,
+                    skipSegments = session.skipSegments.map(RemotePairingAndKeyHelper::toRemoteSkipSegment)
+                )
+            }
+            ext != null -> {
+                lastSnapshotPositionMs = -1L
+                lastSnapshotClockMs = 0L
+                lastSnapshotStreamUrl = null
+                val liveExternalPos = RemotePairingAndKeyHelper.extrapolatePlaybackPositionMs(
+                    basePositionMs = ext.positionMs,
+                    lastPositionUpdateTimeMs = ext.lastPositionUpdateTimeMs,
+                    nowElapsedMs = SystemClock.elapsedRealtime(),
+                    playbackSpeed = ext.playbackSpeed,
+                    isPlaying = ext.isPlaying,
+                    durationMs = ext.durationMs
+                )
+                NowPlayingState(
+                    isPlaying = ext.isPlaying,
+                    title = ext.title,
+                    subtitle = ext.subtitle,
+                    sourceApp = ext.sourceApp,
+                    artworkUrl = null,
+                    positionMs = liveExternalPos,
+                    durationMs = ext.durationMs,
+                    isInternalPlayer = false
+                )
+            }
+            else -> {
+                lastSnapshotPositionMs = -1L
+                lastSnapshotClockMs = 0L
+                lastSnapshotStreamUrl = null
+                null
+            }
         }
 
         val vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -264,11 +383,17 @@ class TvCommandController(
         ).also { cachedCanRingRemote = it }
         val apps = cachedApps ?: loadInstalledApps().also { cachedApps = it }
 
+        val screenOn = runCatching { powerManager.isInteractive }.getOrDefault(true)
+        if (!screenOn) isDreamingState = false
+
         return TvRemoteState(
             nowPlaying = nowPlaying,
             volume = vol,
             maxVolume = maxVol,
             isMuted = muted,
+            isScreenOn = screenOn,
+            isDreaming = screenOn && isDreamingState,
+            language = preferences.language.code,
             canRingRemote = canRing,
             accessibilityEnabled = RemoteAccessibilityService.instance != null,
             notificationAccessEnabled = RemoteMediaListenerService.instance != null,
@@ -288,23 +413,37 @@ class TvCommandController(
             "PREVIOUS" -> handleMediaPrevious()
             "REWIND" -> handleSeekDelta(-10_000L)
             "FAST_FORWARD" -> handleSeekDelta(10_000L)
+            "SKIP", "SKIP_SEGMENT" -> scope.launch { skipActiveSegment() }
+            "POWER" -> handlePower(if (longPress) "DIALOG" else "TOGGLE")
+            "WAKE" -> handlePower("WAKE")
+            "SLEEP" -> handlePower("SLEEP")
             "HOME" -> {
                 val acc = RemoteAccessibilityService.instance
-                if (acc != null) {
-                    acc.performGlobalKey("HOME")
-                } else {
-                    launchHome()
+                if (acc != null && acc.performGlobalKey("HOME")) {
+                    return
                 }
+                launchHome()
             }
             else -> {
                 val keyName = key.uppercase()
-                if (RemoteAccessibilityService.instance?.performGlobalKey(keyName) == true) return
-                val keyCode = RemotePairingAndKeyHelper.resolveKeyCode(key) ?: return
-                val activity = foregroundActivity?.get() ?: return
-                if (activity.isFinishing) return
-                activity.runOnUiThread { dispatchKeyToView(activity, keyCode, longPress) }
+                val activeAbyss = activeForegroundActivity()
+                val keyCode = RemotePairingAndKeyHelper.resolveKeyCode(key)
+                if (activeAbyss != null && keyCode != null) {
+                    activeAbyss.runOnUiThread { dispatchKeyToView(activeAbyss, keyCode, longPress) }
+                    return
+                }
+                if (RemoteAccessibilityService.instance?.performGlobalKey(keyName, longPress) == true) return
+                val fallbackActivity = foregroundActivity?.get() ?: return
+                if (fallbackActivity.isFinishing || keyCode == null) return
+                fallbackActivity.runOnUiThread { dispatchKeyToView(fallbackActivity, keyCode, longPress) }
             }
         }
+    }
+
+    private fun activeForegroundActivity(): Activity? {
+        if (!isActivityWindowFocused) return null
+        val activity = foregroundActivity?.get() ?: return null
+        return activity.takeIf { !it.isFinishing }
     }
 
     private fun dispatchKeyToView(activity: Activity, keyCode: Int, longPress: Boolean) {
@@ -337,11 +476,24 @@ class TvCommandController(
     }
 
     fun sendText(text: String) {
-        val activity = foregroundActivity?.get() ?: return
         val safeText = text.take(256)
-        if (activity.isFinishing || safeText.isEmpty()) return
-        activity.runOnUiThread {
-            val targetView = resolveTargetRootView(activity) ?: return@runOnUiThread
+        if (safeText.isEmpty()) return
+        val activeAbyss = activeForegroundActivity()
+        if (activeAbyss != null) {
+            activeAbyss.runOnUiThread {
+                val targetView = resolveTargetRootView(activeAbyss) ?: return@runOnUiThread
+                val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                val events = kcm.getEvents(safeText.toCharArray())
+                if (events != null) {
+                    events.forEach { targetView.dispatchKeyEvent(it) }
+                }
+            }
+            return
+        }
+        if (RemoteAccessibilityService.instance?.injectText(safeText) == true) return
+        val fallbackActivity = foregroundActivity?.get()?.takeIf { !it.isFinishing } ?: return
+        fallbackActivity.runOnUiThread {
+            val targetView = resolveTargetRootView(fallbackActivity) ?: return@runOnUiThread
             val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
             val events = kcm.getEvents(safeText.toCharArray())
             if (events != null) {
@@ -382,7 +534,8 @@ class TvCommandController(
             }
             return
         }
-        val controller = RemoteMediaListenerService.instance?.getActiveController()
+        val preferredPkg = RemoteAccessibilityService.instance?.activePackageName()
+        val controller = RemoteMediaListenerService.instance?.getActiveController(preferredPkg)
         if (controller == null) {
             val direction = deltaMs ?: (positionMs?.let { it - (RemoteMediaListenerService.externalMedia.value?.positionMs ?: 0L) })
             if (direction != null && direction != 0L) {
@@ -392,25 +545,146 @@ class TvCommandController(
             }
             return
         }
+        val pb = controller.playbackState
+        val livePos = if (pb != null) {
+            val dur = controller.metadata?.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+            RemotePairingAndKeyHelper.extrapolatePlaybackPositionMs(
+                basePositionMs = pb.position,
+                lastPositionUpdateTimeMs = pb.lastPositionUpdateTime,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                playbackSpeed = pb.playbackSpeed,
+                isPlaying = pb.state == android.media.session.PlaybackState.STATE_PLAYING,
+                durationMs = dur
+            )
+        } else {
+            0L
+        }
         val target = when {
             positionMs != null -> positionMs.coerceAtLeast(0L)
-            deltaMs != null -> ((controller.playbackState?.position ?: 0L) + deltaMs).coerceAtLeast(0L)
+            deltaMs != null -> (livePos + deltaMs).coerceAtLeast(0L)
             else -> return
         }
-        if ((controller.playbackState?.actions ?: 0L) and android.media.session.PlaybackState.ACTION_SEEK_TO != 0L) {
+        val actions = pb?.actions ?: 0L
+        if (actions and android.media.session.PlaybackState.ACTION_SEEK_TO != 0L) {
             controller.transportControls.seekTo(target)
         } else {
-            val direction = deltaMs ?: (target - (controller.playbackState?.position ?: 0L))
-            if (direction != 0L) {
-                dispatchMediaKey(
-                    if (direction > 0L) KeyEvent.KEYCODE_MEDIA_FAST_FORWARD else KeyEvent.KEYCODE_MEDIA_REWIND
-                )
+            val direction = deltaMs ?: (target - livePos)
+            if (direction > 0L) {
+                if (actions and android.media.session.PlaybackState.ACTION_FAST_FORWARD != 0L) {
+                    controller.transportControls.fastForward()
+                } else {
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+                }
+            } else if (direction < 0L) {
+                if (actions and android.media.session.PlaybackState.ACTION_REWIND != 0L) {
+                    controller.transportControls.rewind()
+                } else {
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_REWIND)
+                }
             }
         }
     }
 
+    suspend fun skipActiveSegment(expectedType: String? = null, expectedStartMs: Long? = null): Boolean {
+        val handled = withContext(Dispatchers.Main) {
+            val session = playerManager.currentSession.value ?: return@withContext false
+            val pState = playerManager.state.value
+            val posMs = runCatching { playerManager.player.currentPosition.coerceAtLeast(0L) }
+                .getOrElse { playerManager.positionState.value.currentPositionMs }
+            val durMs = runCatching { playerManager.player.duration.coerceAtLeast(0L) }
+                .getOrDefault(0L)
+                .takeIf { it > 0L } ?: pState.durationMs
+
+            when (
+                val action = RemotePairingAndKeyHelper.resolveSkipAction(
+                    session = session,
+                    positionMs = posMs,
+                    durationMs = durMs,
+                    expectedType = expectedType,
+                    expectedStartMs = expectedStartMs
+                )
+            ) {
+                is RemotePairingAndKeyHelper.SkipAction.PlayNextEpisode -> {
+                    val now = SystemClock.elapsedRealtime()
+                    if (lastNextEpisodeStreamUrl == session.streamUrl &&
+                        now - lastNextEpisodeRequestMs < NEXT_EPISODE_DEDUPE_MS
+                    ) {
+                        return@withContext true
+                    }
+                    lastNextEpisodeStreamUrl = session.streamUrl
+                    lastNextEpisodeRequestMs = now
+                    _nextEpisodeRequests.tryEmit(action.episode)
+                    true
+                }
+                is RemotePairingAndKeyHelper.SkipAction.SeekTo -> {
+                    playerManager.seekTo(action.positionMs)
+                    true
+                }
+                null -> false
+            }
+        }
+        if (handled) {
+            refreshState()
+        }
+        return handled
+    }
+
+    fun handlePower(action: String = "TOGGLE"): Boolean {
+        val screenOn = runCatching { powerManager.isInteractive }.getOrDefault(true)
+        return when (RemotePairingAndKeyHelper.resolvePowerAction(action, screenOn, isDreamingState)) {
+            RemotePairingAndKeyHelper.PowerAction.WAKE -> wakeDevice()
+            RemotePairingAndKeyHelper.PowerAction.SLEEP -> sleepDevice()
+            RemotePairingAndKeyHelper.PowerAction.DIALOG -> openPowerDialog()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeDevice(): Boolean {
+        return runCatching {
+            val wakeLock = powerManager.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "AbyssTVLauncher:RemoteWake"
+            )
+            wakeLock.acquire(3_000L)
+            isDreamingState = false
+            scope.launch {
+                delay(300L)
+                runCatching { if (wakeLock.isHeld) wakeLock.release() }
+                refreshStateInternal()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun sleepDevice(): Boolean {
+        val acc = RemoteAccessibilityService.instance ?: return false
+        if (playerManager.currentSession.value != null) {
+            scope.launch(Dispatchers.Main) { playerManager.pause() }
+        }
+        val slept = acc.performGlobalKey("LOCK_SCREEN") || acc.performGlobalKey("POWER")
+        if (slept) {
+            scope.launch {
+                delay(350L)
+                refreshStateInternal()
+            }
+        }
+        return slept
+    }
+
+    private fun openPowerDialog(): Boolean {
+        if (!runCatching { powerManager.isInteractive }.getOrDefault(true)) {
+            wakeDevice()
+        }
+        return RemoteAccessibilityService.instance?.performGlobalKey("POWER") == true
+    }
+
     fun launchTarget(packageName: String): Boolean {
         if (packageName.isBlank()) return false
+        if (!runCatching { powerManager.isInteractive }.getOrDefault(true) || isDreamingState) {
+            wakeDevice()
+        }
         return SystemAppHelper.launchApp(context, packageName)
     }
 
@@ -462,6 +736,9 @@ class TvCommandController(
 
     fun playMediaById(id: String): Boolean {
         val item = mediaById.get(id) ?: return false
+        if (!runCatching { powerManager.isInteractive }.getOrDefault(true) || isDreamingState) {
+            wakeDevice()
+        }
         if (foregroundActivity?.get() == null) {
             val intent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -495,12 +772,29 @@ class TvCommandController(
             scope.launch(Dispatchers.Main) { playerManager.togglePlayPause() }
             return
         }
-        val controller = RemoteMediaListenerService.instance?.getActiveController()
-        if (controller != null) {
-            val playing = controller.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
-            if (playing) controller.transportControls.pause() else controller.transportControls.play()
-            return
+        val preferredPkg = RemoteAccessibilityService.instance?.activePackageName()
+        val controller = RemoteMediaListenerService.instance?.getActiveController(preferredPkg)
+        val pb = controller?.playbackState
+        val actions = pb?.actions ?: 0L
+        if (controller != null && pb != null) {
+            val playing = pb.state == android.media.session.PlaybackState.STATE_PLAYING
+            val canPause = actions and (
+                android.media.session.PlaybackState.ACTION_PAUSE or
+                    android.media.session.PlaybackState.ACTION_PLAY_PAUSE
+                ) != 0L
+            val canPlay = actions and (
+                android.media.session.PlaybackState.ACTION_PLAY or
+                    android.media.session.PlaybackState.ACTION_PLAY_PAUSE
+                ) != 0L
+            if (playing && canPause) {
+                controller.transportControls.pause()
+                return
+            } else if (!playing && canPlay) {
+                controller.transportControls.play()
+                return
+            }
         }
+        if (RemoteAccessibilityService.instance?.performGlobalKey("PLAY_PAUSE") == true) return
         dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
     }
 
@@ -510,7 +804,8 @@ class TvCommandController(
             session.nextEpisode?.let { _nextEpisodeRequests.tryEmit(it) }
             return
         }
-        val controller = RemoteMediaListenerService.instance?.getActiveController()
+        val preferredPkg = RemoteAccessibilityService.instance?.activePackageName()
+        val controller = RemoteMediaListenerService.instance?.getActiveController(preferredPkg)
         val actions = controller?.playbackState?.actions ?: 0L
         if (controller != null && (actions and android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT) != 0L) {
             controller.transportControls.skipToNext()
@@ -531,7 +826,8 @@ class TvCommandController(
             }
             return
         }
-        val controller = RemoteMediaListenerService.instance?.getActiveController()
+        val preferredPkg = RemoteAccessibilityService.instance?.activePackageName()
+        val controller = RemoteMediaListenerService.instance?.getActiveController(preferredPkg)
         val actions = controller?.playbackState?.actions ?: 0L
         if (controller != null && (actions and android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS) != 0L) {
             controller.transportControls.skipToPrevious()
@@ -612,5 +908,8 @@ class TvCommandController(
     companion object {
         const val DEFAULT_PORT = 5400
         const val REMOTE_LOCATOR_PKG = "com.nvidia.remotelocator"
+        private const val POSITION_JUMP_THRESHOLD_MS = 2_500L
+        private const val PROGRESS_SYNC_INTERVAL_MS = 10_000L
+        private const val NEXT_EPISODE_DEDUPE_MS = 3_000L
     }
 }

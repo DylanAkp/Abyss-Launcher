@@ -39,16 +39,18 @@ class RemoteHttpServerRouteTest {
         try {
             assertEquals(200, status(port, "/api/health"))
             assertEquals(401, status(port, "/api/state"))
+            assertEquals(401, status(port, "/api/skip", method = "POST"))
+            assertEquals(401, status(port, "/api/power", method = "POST"))
             assertEquals(200, status(port, "/index.html"))
         } finally {
             server.stop()
         }
     }
 
-    private fun status(port: Int, path: String): Int {
+    private fun status(port: Int, path: String, method: String = "GET"): Int {
         val connection = URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection
         return try {
-            connection.requestMethod = "GET"
+            connection.requestMethod = method
             connection.connectTimeout = 5_000
             connection.readTimeout = 5_000
             connection.instanceFollowRedirects = false

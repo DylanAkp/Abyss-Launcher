@@ -16,6 +16,7 @@ import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.request.path
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveNullable
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.get
@@ -25,6 +26,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
 import io.ktor.server.sse.sse
 import io.ktor.sse.ServerSentEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -95,6 +97,7 @@ class RemoteHttpServer(
                     }
 
                     post("/api/pair") {
+                        controller.awaitReady()
                         val req = call.receive<PairRequest>()
                         when (val result = controller.pair(req.pin, req.token, req.deviceName)) {
                             is PairResult.Success -> call.respond(HttpStatusCode.OK, result.response)
@@ -134,6 +137,7 @@ class RemoteHttpServer(
                                     val token = headerToken?.takeIf { it.isNotBlank() }
                                         ?: bearer?.takeIf { it.isNotBlank() }
                                         ?: ticketToken
+                                    controller.awaitReady()
                                     if (token.isNullOrBlank() || !controller.isTokenValid(token)) {
                                         throw RemoteUnauthorizedException()
                                     }
@@ -142,6 +146,7 @@ class RemoteHttpServer(
                         )
 
                         get("/ticket") {
+                            controller.awaitReady()
                             val token = call.request.headers["X-Remote-Token"]?.takeIf { it.isNotBlank() }
                                 ?: bearerToken(call)
                             if (token.isNullOrBlank() || !controller.isTokenValid(token)) {
@@ -183,6 +188,19 @@ class RemoteHttpServer(
                             call.respond(HttpStatusCode.OK)
                         }
 
+                        post("/skip") {
+                            val body = try {
+                                call.receiveNullable<SkipCommand>()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val ok = controller.skipActiveSegment(body?.type, body?.startMs)
+                            if (ok) call.respond(HttpStatusCode.OK)
+                            else call.respond(HttpStatusCode.NotFound)
+                        }
+
                         post("/launch") {
                             val body = call.receive<LaunchCommand>()
                             val ok = controller.launchTarget(body.packageName)
@@ -210,6 +228,19 @@ class RemoteHttpServer(
                             val ok = controller.ringPhysicalRemote()
                             if (ok) call.respond(HttpStatusCode.OK)
                             else call.respond(HttpStatusCode.NotFound)
+                        }
+
+                        post("/power") {
+                            val body = try {
+                                call.receiveNullable<PowerCommand>()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val ok = controller.handlePower(body?.action ?: "TOGGLE")
+                            if (ok) call.respond(HttpStatusCode.OK)
+                            else call.respond(HttpStatusCode.Conflict, mapOf("error" to "accessibility_required"))
                         }
 
                         get("/media/home") {
